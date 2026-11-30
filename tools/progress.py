@@ -9,7 +9,8 @@ when the queue should end.
 What it reads, all under external/games/:
 
 - live/*.json, which tools/match.py writes after every pair, however it was started. Whether its
-  process still runs tells a match that is playing from one that was killed. tools/tune.py writes
+  process still runs tells a match that is playing from one that was killed: the process that
+  wrote it, since Windows gives a dead one's number out again within seconds. tools/tune.py writes
   one too, with the parameters that have moved furthest; one that stopped short of its end is
   paused, since --resume carries it on, and stays listed however long it waits. `yapper nntrain`
   writes one for every fit run from the repository's root, and tools/datagen.py one a run, which
@@ -199,7 +200,15 @@ def read_status(path: Path) -> dict | None:
     return run
 
 
-def alive(pid: int | None) -> bool:
+class _FileTime(ctypes.Structure):
+    _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
+
+
+def alive(pid: int | None, touched: float | None = None) -> bool:
+    """Whether the process that wrote a status still runs. Windows hands a dead process's number
+    to new ones within seconds, so with `touched`, the status's last update, a process created
+    after it is another one: the run's own was there to write it. Without the check, a killed run
+    showed as stalled whenever something short-lived took its number."""
     if not pid:
         return False
     if os.name != "nt":
@@ -214,14 +223,21 @@ def alive(pid: int | None) -> bool:
     kernel = ctypes.WinDLL("kernel32")
     kernel.OpenProcess.restype = ctypes.c_void_p
     kernel.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+    kernel.GetProcessTimes.argtypes = (ctypes.c_void_p,) + (ctypes.POINTER(_FileTime),) * 4
     kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
     handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return False
     code = ctypes.c_ulong()
-    ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+    times = [_FileTime() for _ in range(4)]
+    ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259  # STILL_ACTIVE
+    if ok and touched is not None:
+        ok = kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times))
+        # 100 ns since 1601 to seconds since 1970; a twentieth of a second for rounding.
+        created = ((times[0].high << 32) | times[0].low) / 1e7 - 11644473600.0
+        ok = bool(ok) and created <= touched + 0.05
     kernel.CloseHandle(handle)
-    return bool(ok) and code.value == 259  # STILL_ACTIVE
+    return bool(ok)
 
 
 def load_queue(path: Path) -> tuple[str, list[dict]]:
@@ -250,7 +266,7 @@ def settle(run: dict, later: bool, now: float) -> str:
     if run.get("finished") or (run.get("cap") and run["games"] >= run["cap"]):
         return "done"
     if run["source"] == "status":
-        if not alive(run["pid"]):
+        if not alive(run["pid"], run["touched"]):
             return "paused" if run.get("resumable") else "stopped"
     elif later:
         return "stopped"

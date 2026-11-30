@@ -6,6 +6,8 @@
  * weighed by the output, and the last is a linear term. */
 #include "policy.h"
 
+#include <string.h>
+
 #include "bitboard.h"
 #include "movegen.h"
 
@@ -62,6 +64,16 @@ typedef i32 PolicyWide __attribute__((vector_size(32), aligned(4), may_alias));
 
 static const i16 *Rows;
 static i16 Bias[POLICY_LANES], Out[POLICY_LANES];
+/* The rows a list reads, aligned: a row is 32 bytes, and the table as compiled may start anywhere,
+ * so every other row would cross a cache line. */
+static _Alignas(64) i16 RowCopy[F_COUNT * POLICY_LANES];
+#if defined(__AVX2__)
+/* finish() as one multiply-add: the units clamped to [0, QA], the linear lane passed through and
+ * weighted so that the shift turns it into 256ths. Exact while the linear lane has no output
+ * weight of its own, which every table has had. */
+static PolicyVec FinishLow, FinishHigh, FinishOut;
+static bool FinishFold;
+#endif
 
 void policy_install(const i16 *rows, const i16 *bias, const i16 *out) {
     if (!rows) {
@@ -73,11 +85,26 @@ void policy_install(const i16 *rows, const i16 *bias, const i16 *out) {
         }
 #endif
     }
-    Rows = rows;
+    if (rows) {
+        memcpy(RowCopy, rows, sizeof(RowCopy));
+    }
+    Rows = rows ? RowCopy : NULL;
     for (int i = 0; i < POLICY_LANES; i++) {
         Bias[i] = rows ? bias[i] : 0;
         Out[i]  = rows ? out[i] : 0;
     }
+#if defined(__AVX2__)
+    _Static_assert(256 % POLICY_QA == 0 && (256 / POLICY_QA) << 7 <= INT16_MAX, "the fold fits");
+    for (int i = 0; i < POLICY_LANES - 1; i++) {
+        FinishLow[i]  = 0;
+        FinishHigh[i] = POLICY_QA;
+        FinishOut[i]  = Out[i];
+    }
+    FinishLow[POLICY_LANES - 1]  = INT16_MIN;
+    FinishHigh[POLICY_LANES - 1] = INT16_MAX;
+    FinishOut[POLICY_LANES - 1]  = (256 / POLICY_QA) << 7;
+    FinishFold                   = Out[POLICY_LANES - 1] == 0;
+#endif
 }
 
 static inline const i16 *rows_now(void) {
@@ -304,8 +331,10 @@ typedef struct SpreadParts {
     int src_n, carry_n, land_n, drop_n;
 } SpreadParts;
 
-static void spread_parts(const Board *b, const PolicyContext *ctx, Move m, unsigned need,
-                         SpreadParts *s) {
+/* Inlined: a call costs a list its vector registers on Windows, where their upper halves are not
+ * kept across one, and the callee cannot specialise on `need`. */
+static inline __attribute__((always_inline)) void
+spread_parts(const Board *b, const PolicyContext *ctx, Move m, unsigned need, SpreadParts *s) {
     const int us      = ctx->us;
     const int sq      = move_square(m);
     const int step    = DirectionStep[move_direction(m)];
@@ -463,7 +492,7 @@ static const u16 FastBase[8]   = {P_NEIGHBOURS, P_NEIGHBOURS, P_NEIGHBOURS,  P_N
                                   P_ROAD,       P_DIST_OURS,  P_DIST_THEIRS, P_PREV};
 static const u16 FastStride[8] = {NEIGHBOUR_ROWS, NEIGHBOUR_ROWS, NEIGHBOUR_ROWS, NEIGHBOUR_ROWS,
                                   4 * 32,         4 * 4,          4 * 4,          4 * 4 * 5};
-static const i16 ZeroRow[POLICY_LANES];
+static _Alignas(32) const i16 ZeroRow[POLICY_LANES];
 
 /* neighbour_code() without its branches. */
 static inline int code_at(const Board *b, int sq, int us) {
@@ -521,6 +550,22 @@ static inline PolicyVec fast_place(PolicyVec acc, const FastSquare *s, int type)
 
 /* 256ths of a nat: the units' sum is in QA * QB a nat and the linear lane in QA. */
 static inline int finish(PolicyVec acc) {
+#if defined(__AVX2__)
+    if (FinishFold) {
+        const PolicyVec low  = (PolicyVec)(acc < FinishLow);
+        PolicyVec h          = (acc & ~low) | (FinishLow & low);
+        const PolicyVec high = (PolicyVec)(h > FinishHigh);
+        h                    = (h & ~high) | (FinishHigh & high);
+        typedef short Lanes __attribute__((vector_size(32)));
+        typedef int Sums __attribute__((vector_size(32)));
+        const Sums sums = (Sums)__builtin_ia32_pmaddwd256((Lanes)h, (Lanes)FinishOut);
+        int dot         = 0;
+        for (int k = 0; k < 8; k++) {
+            dot += sums[k];
+        }
+        return dot >> 7;
+    }
+#endif
     const PolicyVec zero = {0}, top = zero + POLICY_QA;
     PolicyVec h          = acc & (PolicyVec)(acc > zero);
     const PolicyVec over = (PolicyVec)(h > top);
@@ -564,8 +609,8 @@ void policy_logits(const Board *b, const PolicyContext *ctx, const Move *moves, 
     const PolicyVec base = *(const PolicyVec *)Bias;
     const PolicyVec zero = {0};
     FastSquare squares[SQUARE_COUNT];
-    PolicyVec stone_acc[3], src_acc[SQUARE_COUNT], carry_acc[SQUARE_COUNT][8];
-    PolicyVec land_acc[4][8], step_acc[2][SQUARE_COUNT];
+    _Alignas(32) PolicyVec stone_acc[3], src_acc[SQUARE_COUNT], carry_acc[SQUARE_COUNT][8];
+    _Alignas(32) PolicyVec land_acc[4][8], step_acc[2][SQUARE_COUNT];
     u64 have_square = 0, have_src = 0, have_carry[8] = {0}, have_step[2] = {0, 0};
     unsigned have_stone = 0, have_land = 0;
     int land_source = -1;
@@ -614,7 +659,9 @@ void policy_logits(const Board *b, const PolicyContext *ctx, const Move *moves, 
             need |= (have_land >> lane) & 1 ? 8 : 12;
         }
         SpreadParts s;
-        spread_parts(b, ctx, m, need, &s);
+        if (need) {
+            spread_parts(b, ctx, m, need, &s);
+        }
         if (need & 1) {
             src_acc[sq] = add_rows(base, s.src, s.src_n);
             have_src |= at;

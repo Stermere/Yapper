@@ -28,4 +28,8 @@ void thread_sleep_ms(int ms);
 /* For a status file, whose reader asks whether the process that wrote it still runs. */
 int process_id(void);
 
+/* Milliseconds on a clock that only goes forward, for timing a search: the wall clock can be
+ * stepped by a time sync while one runs, and a step back loses on time. */
+long long clock_ms(void);
+
 #endif

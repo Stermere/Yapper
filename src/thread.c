@@ -46,6 +46,13 @@ void thread_sleep_ms(int ms) { Sleep((DWORD)ms); }
 
 int process_id(void) { return (int)GetCurrentProcessId(); }
 
+long long clock_ms(void) {
+    LARGE_INTEGER frequency, now;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+    return (long long)(now.QuadPart * 1000 / frequency.QuadPart);
+}
+
 #else
 
 #include <unistd.h>
@@ -84,5 +91,11 @@ void thread_sleep_ms(int ms) {
 }
 
 int process_id(void) { return (int)getpid(); }
+
+long long clock_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 #endif

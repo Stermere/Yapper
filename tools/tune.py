@@ -315,6 +315,11 @@ class Run:
         plus, minus = {}, {}
         for p, d in zip(self.params, deltas):
             _, ck = p.gains(k, self.total)
+            # No wider than the room to the nearer bound, so the two sides straddle the value: a
+            # side clamped at a bound measures the slope past the value, toward the bound, and the
+            # value drifts there. HistoryLimit fell in every run to beside its floor (review of
+            # 2026-11-29). Half a unit at least, so an integer can still step off a bound.
+            ck = max(min(ck, p.value - p.lo, p.hi - p.value), 0.5)
             plus[p.name] = rounded(p.clamp(p.value + ck * d))
             minus[p.name] = rounded(p.clamp(p.value - ck * d))
         openings = []

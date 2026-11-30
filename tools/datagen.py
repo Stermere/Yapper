@@ -240,7 +240,7 @@ def main() -> int:
     pause_path = status_path.with_suffix(".pause")
     before = read_status(status_path)
     running = before.get("pid") if not before.get("finished") and \
-        progress.alive(before.get("pid")) else None
+        progress.alive(before.get("pid"), before.get("updated")) else None
 
     if args.pause:
         if not running:

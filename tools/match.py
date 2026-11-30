@@ -47,6 +47,7 @@ MAX_PLIES = 1000
 HANG_SECONDS = 5.0
 
 LIVE = Path(__file__).resolve().parent.parent / "external" / "games" / "live"
+COLLAPSE = 0.0125  # a clock under this share of its base has collapsed
 
 
 def score_of_elo(elo: float) -> float:
@@ -199,6 +200,7 @@ class GameResult:
     moves: list[str] = field(default_factory=list)
     comments: list[str] = field(default_factory=list)
     opening_length: int = 0
+    low: tuple[float, float] = (1.0, 1.0)  # each colour's lowest clock, a share of its base
 
     def score_for_white(self) -> float:
         if self.ptn_result in ("R-0", "F-0", "1-0"):
@@ -227,9 +229,10 @@ def play_game(white: Engine, black: Engine, opening: list[str], size: int, halfk
         seen[game.key()] = seen.get(game.key(), 0) + 1
 
     clocks = [limits[takref.WHITE].base, limits[takref.BLACK].base]
+    low = [1.0, 1.0]
 
     def finish(result: str, reason: str = "") -> GameResult:
-        return GameResult(result, reason, played, comments, len(opening))
+        return GameResult(result, reason, played, comments, len(opening), (low[0], low[1]))
 
     while True:
         result = game.result()
@@ -261,12 +264,18 @@ def play_game(white: Engine, black: Engine, opening: list[str], size: int, halfk
                     move = parts[1] if len(parts) > 1 else ""
                 elif line.startswith("info") and " score " in line:
                     words = line.split()
+                    depth = words[words.index("depth") + 1] if "depth" in words else "?"
                     if "cp" in words:
                         cp = int(words[words.index("cp") + 1])
-                        depth = words[words.index("depth") + 1] if "depth" in words else "?"
                         # PTN comments read from white's side, as racetrack writes them.
                         cp = cp if color == takref.WHITE else -cp
                         comment = f"{cp / 100:+.2f}/{depth}"
+                    elif "mate" in words:
+                        # In plies, as the engine counts them. Written as text, so a proved
+                        # result does not leave the last cp score standing in the game.
+                        plies = int(words[words.index("mate") + 1])
+                        plies = plies if color == takref.WHITE else -plies
+                        comment = f"M{plies:+d}/{depth}"
         except EngineError as error:
             engine.process.kill()
             return finish(forfeit, f"{side}: {error}")
@@ -282,6 +291,8 @@ def play_game(white: Engine, black: Engine, opening: list[str], size: int, halfk
         if timed:
             if elapsed > clocks[color]:
                 return finish(forfeit, f"{side} lost on time")
+            if mine.base > 0:
+                low[color] = min(low[color], (clocks[color] - elapsed) / mine.base)
             clocks[color] += mine.inc - elapsed
 
         game.play(move)
@@ -506,6 +517,15 @@ def main() -> int:
     random.Random(args.seed).shuffle(book)
     games = args.games or (2000 if args.sprt else 100)
     pair_count = (games + 1) // 2
+    fixed = all((nodes or depth or soft) for nodes, depth, soft in
+                ((args.dev_nodes, args.dev_depth, args.dev_softnodes),
+                 (args.base_nodes, args.base_depth, args.base_softnodes)))
+    if fixed and pair_count > len(book):
+        # At fixed nodes or depth both engines repeat themselves, so a pair from an opening
+        # already played is the same two games again, and counts twice: E144's regime test.
+        print(f"{games} games at fixed nodes or depth need {pair_count} openings and the book has "
+              f"{len(book)}: the rest would repeat games move for move", file=sys.stderr)
+        return 2
 
     base_time, inc = parse_tc(args.tc)
     # Windows will not start a relative path written with forward slashes.
@@ -537,6 +557,7 @@ def main() -> int:
         ptn_path.parent.mkdir(parents=True, exist_ok=True)
 
     tally = Tally()
+    collapses = {"dev": [0, 0.0], "base": [0, 0.0]}  # games, dev's points in them
     upper = math.log((1.0 - args.beta) / args.alpha)
     lower = math.log(args.beta / (1.0 - args.alpha))
     verdict = None
@@ -564,8 +585,18 @@ def main() -> int:
                     write_ptn(ptn_path, result, white, black, args.size, args.halfkomi, args.tc,
                               index * 2 + number + 1)
                 if result.termination:
-                    key = result.termination.split(":")[0]
+                    reason = result.termination
+                    for colour, is_dev in (("white", dev_is_white), ("black", not dev_is_white)):
+                        if reason.startswith(colour):
+                            reason = ("dev" if is_dev else "base") + reason[len(colour):]
+                    key = reason.split(":")[0]
                     tally.endings[key] = tally.endings.get(key, 0) + 1
+                dev_low = result.low[0] if dev_is_white else result.low[1]
+                base_low = result.low[1] if dev_is_white else result.low[0]
+                for who, share in (("dev", dev_low), ("base", base_low)):
+                    if share < COLLAPSE:
+                        collapses[who][0] += 1
+                        collapses[who][1] += scores[-1]
             tally.add_pair(scores[0], scores[1])
 
             line = tally.line()
@@ -589,6 +620,13 @@ def main() -> int:
     for line in summary(args, (names[0], names[1]), tally, llr, (lower, upper), verdict,
                         time.monotonic() - started):
         print(line)
+    if not any(limits.nodes or limits.depth or limits.soft_nodes for limits in
+               (config.dev_limits, config.base_limits)):
+        # Games where a clock ran nearly out are not won on judgement: against syntaks, 48 of
+        # Yapper's 50 wins came after its clock collapsed (review of 2026-11-29).
+        print("Clock | " + ", ".join(
+            f"{who} under {COLLAPSE:.2%} of its base in {n} games (dev scored {points:g})"
+            for who, (n, points) in collapses.items()))
     status.update(finished=True, verdict=verdict or ("INCONCLUSIVE" if args.sprt else None))
     for _ in range(20):
         if write_status(status_path, status, tally, llr):

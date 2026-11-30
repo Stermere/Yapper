@@ -338,6 +338,16 @@ alone, 5x5, 7x7 and 8x8 together with gen 17's 6x6 games, which the big boards n
 interim warm refits they played **+52.2** on 4x4, **+81.6** on 5x5, **+220.6** on 7x7 and **+463.4**
 on 8x8, every SPRT passing, E145. Bench 932009.
 
+A code review by 24 readers on 2026-11-29 found that continuation history had only ever been tried
+keyed by a move's low byte, which puts a placement with the spreads from its square, E40's fault in
+the main history. Keyed so moves are told apart, for the moves one and two plies back, it played
+**+38.4 +/- 14.8** against master at 8+0.08, E162. The prior finishes in one multiply-add over
+aligned rows, 2-3% faster on the same tree, E168, and the reductions' cap and the search's clock
+were fixed with no node changed, E170. Answer nodes listing only the answers, the singular search at
+the table's parity, a reduced road threat's ply given back, the game's last moves for the prior, and
+two more speedups were level or lost (E158, E160, E161, E164, E169, E171). Aspiration widened from
+the score returned leaned +6.5 +/- 6.7 at 4,000 games without passing, E159. Bench 880653.
+
 ## Done and verified
 
 | Piece | State | Evidence |

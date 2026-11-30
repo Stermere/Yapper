@@ -6991,6 +6991,41 @@ weights, so the removal benches as the test tree did, 1082203, from native, gene
 TUNE=on builds; a warm fit at rate 1e-12 writes the 6x6 header back byte for byte; make check
 clean. The other sizes' warm refits were replaced the next day by E145's.
 
+## E144: input buckets by stack regime, capstone ring and stackiness, won at equal nodes
+
+The user wanted a cleverer bucketing key than E128's stage, for the filters: a view's key picks the
+plane its rows are read from, each plane a shared one plus the bucket's difference from it, fitted
+from zero. Three keys, each a count that no turn of the board changes (`external/build/e144`):
+
+| Key | Buckets | Changed by a carry from an ancestor (6x6 searches) |
+|---|---|---|
+| regime | neither, theirs only, ours only or both side tops a stack of 5 or more, each view | 3.9% |
+| ring | its own capstone on the edge's ring, the next, further in, or not placed (E128's edge), each view | 10.4% |
+| stacky | buried stones against the thirds of the output stage (E141's cuts), both views alike | 13.5% |
+
+A view whose key changed is carried from its last accumulator under that key, exactly, as E128's
+were. Every build with the head-only network copied into each plane benches the head-only count,
+selftest clean. Each key fitted on all of E134's data in its recipe, seed 0, against E143's f-nolin
+(held out 0.481057, against results 0.435471), then a fixed-node SPRT against the head-only build:
+
+| Key | Held out | Against results | 100,000 nodes a move, [0, 10] | Speed, packed table |
+|---|---|---|---|---|
+| regime | 0.481645 | 0.436007 (+5.4e-4) | INCONCLUSIVE: 2,000 games, +10.8 +/- 11.8, LLR +1.60 (read PASSED, see below) | 0.950 |
+| ring | 0.481207 | 0.435318 (-1.5e-4) | **PASSED**, 1,092 games, **+26.5 +/- 16.7** | 0.950 |
+| stacky | 0.482015 | 0.436368 (+9.0e-4) | not played | 0.921 |
+
+regime's SPRT read PASSED, +10.5 +/- 8.5 over 3,898 games, but at fixed nodes both builds repeat
+themselves, and past 2,000 games the book's 1,000 openings came round again: the PTN holds 2,000
+distinct games, each later pair the earlier one move for move (948 of 949 with the same result).
+The first 2,000 alone read +10.8 +/- 11.8, pairs [88, 197, 385, 225, 105], LLR +1.60 of 2.94. Found
+2026-11-29; match.py now refuses more pairs than openings at fixed nodes or depth. ring's 1,092
+games played no opening twice.
+
+Speed is speed6 at depth 13 on a quiet machine; E127/E128's table with a row per orbit of the squares
+beat the expanded one by 1 to 1.6 points. As in E128, buckets win at equal nodes while holding out no
+better. On the clock the table costs 20 to 35 at four to seven a point, about what ring won; the clock
+SPRTs were never run, as the session turned to E146.
+
 ## E145: the other sizes on gen 18
 
 Gen 18 played 3x3, 4x4, 5x5, 7x7 and 8x8 on four rented servers from 2026-11-24 23:55 PST, at
@@ -7036,8 +7071,547 @@ The margins on 7x7 and 8x8 say more about E143's warm refits, which were never p
 about gen 18. Against E97's networks, which leaned on the straight sum, nothing was played. Bench
 932009 from native, generic, release and TUNE=on builds; make check clean.
 
+## E146: the final flat margin as a second target, level at best
+
+KataGo learns faster for predicting the final score beside the win. The Tak form: the flat margin
+at the game's end, komi included, for the side to move, aimed at by a head of its own that reads
+the last layer's 32 units, a weight a unit and a bias for each bucket, and is never written out, so
+the network that plays keeps its shape. Its gradient joins the value's at the last layer.
+`external/build/e146/tree` (`margin.diff`) adds `--margin w`, `--margin-roads r`, `--margin-unit`
+(3.1 flats, the value's own units) and `--margin-clip`; at weight 0 it writes master's trainer's
+bytes, and bench is master's.
+
+First a probe on the quarter's held-out games (`probe.c`, 225,624 games, one position in 16): not
+one flat win ends with the winner behind, nor a flat draw off level, and 17% of road wins end with
+the road's winner behind on flats. The margin's spread is about 2.5 flats at every stage; flat wins
+are by 2.1 on average, roads leave 3.3 either way. Readouts of the margin on master's network, fit
+on half the games and scored on the other half, explain 0.349 of its variance from the value alone,
+0.367 with the skip inputs, 0.385 from the last layer and 0.355 from the pools. So most of the
+margin was unexplained, and the last layer held a little more of it than the value used.
+
+Quarter fits (E128's quarter, 8 epochs, seed 0) against master's trainer on the same games, the
+first head-only control on the quarter:
+
+| Averaged weights | Against results | | Margin head, rms error |
+|---|---|---|---|
+| Master's trainer | **0.440627** | | |
+| Margin, weight 0.3 | 0.441477 | +8.5e-4, behind at every epoch | 1.935 flats |
+| Margin, weight 0.1 | 0.440636 | +0.1e-4 | 1.935 |
+| Weight 0.3, road games left out of it | 0.441156 | +5.3e-4, behind at every epoch | 1.936 |
+
+The margin's spread is 2.48. Both weights leave the margin head at the error a readout from
+master's untrained last layer already had: aiming at the margin taught the network no margin it did
+not hold. The rest of it is the rest of the game. Where the target pulls hard it costs the value,
+road games' noise about a third of that. Not taken to all data. The value's target here is
+mostly the search's score, which is already in flats, so a target that only restates the outcome
+has little to add, which is what E138 and E142 found of other labels. Not kept.
+
+The same session checked the list's guess that self-play plays one komi. It does not: datagen draws
+it, 2 in two games of three and 0, 1, 1.5, 2.5 and 3 for the rest. At 2, white and black each win
+32% on flats, and half a flat either way moves 9% of the games.
+
+## E147: reverse futility's margin widened with the evaluation, level on the clock
+
+KataGo predicts how far its own value will be off and trusts uncertain positions less. Before any
+head was built, a probe asked whether the network knows where it is wrong (`external/build/e147`,
+`probe.c`), on E80's 2.48M nodes of real search trees, each searched again to 20,000 nodes: the
+nodes reverse futility trusts the evaluation at. Readouts fit on half the roots and scored on the
+other half explain, of the distance from the search, 0.119 from E88's keys (buried stones, stones
+left, tallest stack), 0.124 from the evaluation's own size and 0.164 from the last layer; of the
+evaluation being too high, which is what the prune bets against, 0.030, 0.208 and 0.221. So that
+direction is almost all in the evaluation itself: in a tree the side to move is ahead at most nodes,
+and the further ahead the evaluation puts it, the more it overshoots (above 8 flats it beats even
+the depth-7 margin of 371 at 8.5% of nodes, against 0.4% near level). Fit on game positions, as a
+trainer would, the last layer loses a third of its power on tree nodes: on the game line the
+evaluation sits near the search, E81.
+
+So the test needed no head: `RfpEval`, the margin a ply grown by RfpEval/1024 of the evaluation above
+level, default 0, both builds benching as master. At 128 one position took 59% more nodes to depth
+12. The tune build against itself at 8+0.08, 400 games each, then an SPRT:
+
+| | Result |
+|---|---|
+| RfpEval 16 / 32 / 64, screens | -7.8 +/- 23.3 / +7.8 +/- 21.3 / +6.1 +/- 22.5 |
+| RfpEval 32 against master, [0, 10] | stopped by the user at 1,844 games, +453 -456 =935, **-0.6 +/- 10.0**, pairs [40, 211, 418, 218, 35], LLR -2.15 |
+
+Not kept. Like E88's margins by phase and by buried stones, a margin shaped by what the evaluation
+gets wrong is level once the clock pays for the nodes it keeps.
+
+## E148: a head of 64 then 32 units, a fifth of its cost
+
+The user asked for a 64-32 head, 16-32 today, the head being the network's only reading of the board
+since E143. Master's networks widened with every new unit zero bench as master (`widen_head.py`), and
+run at **0.798** of its speed over the same nodes (depth 13, five rounds); at the usual exchange that
+wants 0.008 to 0.014 against results. On E128's quarter against E146's head-only control:
+
+| Averaged weights | Against results | Held out against the target |
+|---|---|---|
+| 16-32 (master's) | 0.440627 | 0.486888 |
+| 64-32 | **0.438963** (-16.6e-4) | 0.485553 |
+
+Ahead at every epoch, by 12e-4 to 21e-4, about four seeds' spread and two and a half times what E140's
+32-32 head showed at its first epoch; engine against the fit 0.53, worst 2. A fifth of what its speed
+costs, and the quarter overstated head capacity before (E141), so not taken to all data.
+
+## E149: the head's units squared, as the filters' are
+
+After E148 the user asked for more activations, and picked squared units in the head first. Both head
+layers now read their inputs clipped and squared, as the filters' units are before pooling: in the
+engine each unit is squared once it is cut to 16 bits, (u * u + 2^13) >> 14, and the fit reads the
+same, its slope inside the clip times 2u. 48 multiplies a score, free at a node. Selftest clean, the
+engine within 0.53 of its fit. E128's quarter against E146's head-only control, by epoch:
+
+| Epoch | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | averaged |
+|---|---|---|---|---|---|---|---|---|---|
+| control, against results | 0.454723 | 0.451189 | 0.449451 | 0.447014 | 0.444874 | 0.442845 | 0.441380 | 0.440817 | **0.440627** |
+| squared head units | 0.454253 | 0.450546 | 0.448904 | 0.446413 | 0.444119 | 0.442113 | 0.440451 | 0.440079 | **0.439861** |
+
+-7.7e-4, ahead at every epoch, one to two seeds' spread; held out against the target -6.5e-4. The
+head candidate for an all-data fit, not yet run.
+
+## E150: a second pool per filter, the sum of its plain units
+
+The user's second pick: each filter pooled twice over its orientations, the sum of its clipped
+squares as now and the sum of its clipped values, so the head reads 256 pools. With the plain pools
+weighed zero the build benches master's 932009, and runs at **0.945**. On the quarter it was behind
+at every epoch (+4.7e-4 to +15.5e-4) and was killed by the user in its seventh. Not kept.
+
+## E151: the head's activation as a table
+
+The user picked three functions for the head: a leaky clip, a smooth clip (0.5 + 0.5 tanh(2x - 1))
+and SiLU (x sigmoid(4x), capped near 2). The engine reads each head unit through a table of 1025
+16-bit entries over [-4, 4), interpolated, written once by a script so no machine's libm can move a
+bench; the fit reads the same integers. With the clip as its table the build benches 932009, so
+the mechanism is exact; as built it runs at **0.943** (48 lookups replace a loop the compiler
+vectorised). Quarter against the control (0.440627):
+
+| Head | By epoch against the control (e-4) | Averaged |
+|---|---|---|
+| leaky | +1.0 +5.8 +4.1 +6.8, killed by the user in epoch 5 | |
+| smooth | -12.7 -5.1 -7.6 -4.6 -6.4 -8.4 -8.5 -6.6 | 0.440025 (-6.0e-4) |
+| SiLU | +3.0 +2.6 +2.0 +0.2 +0.0 -0.2 -1.6 -0.6 | 0.440550 (-0.8e-4) |
+
+Smooth sits a hair behind E149's squares and costs a table; nothing kept. E149 stays the head
+candidate.
+
+## E152: what limits the layer that reads the stacks
+
+The user held that the feature transformer limits the network, and asked for targeted changes and
+new formats built for Tak. The measure is E138's copy of the quarter relabelled by the deep network:
+fitted with lambda 1 and no smoothing, a shape's held-out loss less the teacher's own entropy is
+what it cannot represent, without the results' noise. Master's shape (head only, since E143) sits
+**0.01105** above the teacher, and on seed 1 0.01119, so two fits of one shape differ by about
+1.4e-4 here. Everything is in `external/build/e152`; nothing is in `src/`.
+
+**Master's layer, counted** (`census.c`, 204,559 held-out positions). Every one of the 128 pools
+carries something no other does: replacing one by its mean costs 2.7e-4 to 1.5e-2 nats, no two
+correlate beyond 0.9, and 99% of their variance needs 111 of the 128 directions. Most filters are
+local: a pool has 2.3 of its 8 orientations live on average, 75 of the 128 fewer than two, and those
+hold 79% of their lone stones' weight in a 3x3 window (`support.py`; uniform weights would put 25%
+there). The layer is a bank of local patterns, each at a place of its own and seen in eight
+orientations, beside a few broad counters that the head values most. About 70% of its lanes are
+below zero in a position, and no unit reaches the clip at 1.
+
+**Where a node's time goes now.** Master with the update done twice runs at 0.909 of itself on 6x6,
+with the scoring done twice at 0.916: the update is a tenth of a node and the network under a fifth,
+where E43 found the update alone a third. 128 filters, master's network padded with zero filters so
+that the nodes are master's, run at **0.819**.
+
+| Change | Above the teacher | From master | Cost at a node |
+|---|---|---|---|
+| master, seed 0 / seed 1 | 0.01105 / 0.01119 | | |
+| no fixed point in the fit | 0.01106 | +0.05e-4 | |
+| a stack over six carries its seventh stone | 0.01093 | -1.2e-4 | table 4/3 |
+| products: unit f times unit f + 32 in each orientation, 32 more pools a view | 0.01121 | +1.6e-4 | head 192 inputs |
+| a second threshold on every unit, its own bias, pooled beside the first | 0.01067 | **-3.8e-4** | **0.924** |
+| cubes, clip(z)^3 for clip(z)^2 | 0.01072, seed 1 0.01074 | **-3.3e-4, -4.5e-4** | **1.004** |
+| fourth powers | 0.01110 | +0.5e-4 | |
+| x^2 + alpha x^3, alpha learned a filter from 0 | 0.01123 | +1.8e-4 | |
+| the strongest orientation in place of the sum | 0.01506 | +40e-4 | |
+| 128 filters each the same under the half turn, in 4 orientations | 0.04250 | **+315e-4** | head 256 inputs |
+
+The fixed point costs the fit nothing, and the token's window is not the limit. Co-location adds
+nothing, as E132 found offline. The half-turn filters, twice as many on the same lanes, cannot fit
+their own positions: a filter that reads the same under the half turn sums a place and the place
+opposite before its clip, so a road along one edge and half of one along each of two opposite edges
+read alike. Their engine reads the fit within 0.45, so it is the shape and not a bug. Each filter's
+eight distinct orientations are worth far more than the lanes they cost, and so is the sum over
+them: the strongest orientation alone loses 4e-3.
+
+Only a sharper reading of each unit gained: a second threshold, or the cube, about 3.5% of the gap.
+The second threshold costs 7.6%. The cube is free (computed beside the square in master's pool it
+runs at 1.004), exact across builds (native and generic bench alike with its engine), and replicates
+on a second seed; but fitted on the usual target it was level, -0.8e-4 held out and +0.3e-4 against
+results on E146's quarter, starting a thousandth behind. Like width in E138, it shows on clean
+labels and is spent on noise in the usual ones. E149's squared head units, on the same quarter:
+-7.7e-4.
+
+Two formats did not reach a fit. **A canonical orientation** would compute each filter once instead
+of eight times, but Tak positions have no stable direction: the centre of mass of the occupied
+squares changes octant on 25% to 37% of plies, and on 41% to 57% against three plies back, where a
+frame's ancestor is (`canonprobe.c`). The frame would be near random, E135's untied network again,
+and the engine would refresh at most nodes. **Windows**: an update that adds a windowed filter's
+lanes only in the orientations whose window holds the square is exact but runs at 0.96, the branch
+per row and orientation being unpredictable where master's update is branch-free in registers; and
+with the update a tenth of a node, a perfect one is worth 5% at most.
+
+So the layer has no slack and no cheap fix. Its limit is that it is one layer of templates, and the
+only levers that buy representation, width and depth (E139), cost speed in proportion. Nothing kept.
+
+## E154: lone stones onto an empty square or onto one's own, counted
+
+The idea, from a player: a lone stone moved to an empty square is nearly always a wasted move, and
+one moved onto your own stone nearly always too, so such moves could be reduced further. E55's
+quiet spreads (-26.0 when reduced a ply more) and E80's `idle` lumped them with stack spreads that
+capture nothing, so they were counted alone first. E113's counting copy, with its mass bucket
+replaced by the move's kind and whether it leaves the mover a road to finish by a placement
+(`external/build/e154/diag`), was run on master (bench 932009) on E108's positions from 24 games,
+to depth 15 (`kstat-d15.report.txt`; depth 13 reads the same). Every move after the first at a
+quarter of the nodes from depth 4, off the PV, with no road to answer; lift as in E113, against
+moves at the same depth, node kind, place and way of search.
+
+| Kind | Reduced moves | Reduced nodes | Nodes each | Beat alpha | Lift | Pruned moves, beat alpha |
+|---|---|---|---|---|---|---|
+| Lone flat to an empty square | 0.8% | 0.2% | 1.0 | 0 of 39,407 | 0 | 0 of 1,059,065 |
+| Lone wall or capstone to an empty square | 0.3% | 0.1% | 1.2 | 1 of 13,118 | 0.02 | 4 of 97,126 |
+| Lone stone onto one's own | 4.5% | 1.5% | 1.7 | 603 of 234,599 | 0.65 | 40 of 2,186,532 |
+| Lone stone onto theirs, for comparison | 26.5% | 23.2% | 4.3 | 11,596 | 1.08 | 1,321 |
+
+The player is right about the moves and the search knew it already. The prior gives 99.9% of lone
+flats to an empty square under 0.1%, so they are ordered last: most are dropped by move-count
+pruning, and a reduced one costs a single node, the child cutting at once. A lone stone onto one's
+own does beat alpha now and then, nearly always when the prior gives it 1% to 10%, and at depth 7
+and up costs 1.8 nodes. Removing every reduced move of both kinds outright would save under 2% of
+the nodes under reduced moves; a ply more of reduction saves a fraction of that, below what a match
+could measure. Not built.
+
+## E155: a lab of new network shapes: products along lines the one find
+
+The user asked for a whole new network from scratch, shapes nobody has tried, and no cost argument
+ruling one out before it was fitted. `external/build/scan1126/nnue_lab.py` is a PyTorch bench for
+that: nntrain's recipe in floats (E152: the fixed point costs a fit nothing) on exactly nntrain's
+positions, written out by `export.c`, so a new shape is a few lines and not a kernel. Nothing in the
+build depends on it. Every fit is master's 64 filters and head with one part added or changed, each
+part held to the board's symmetries by construction, on `teach8`: every eighth file of E138's list
+relabelled by the deep network, 24.16M positions and 1.63M held out, lambda 1, 8 epochs, seed 0.
+Master's shape reads **0.496630** held out against the teacher and 0.450086 against results. These
+compare only with each other.
+
+| Added to master's shape | Against the teacher | Against results |
+|---|---|---|
+| **Products along lines**: each line of the board as a product of 6x6 matrices, one a square by what stands there, 8 units read off it, a set for each distance from the edge | **-31.4e-4** | **-48.1e-4** |
+| The same with 4x4 matrices | -26.7e-4 | -37.2e-4 |
+| Span tokens: each group of road stones by the box it spans, and each empty square beside one by the box a stone there would join | -9.5e-4 | -14.5e-4 |
+| Influence tokens: each empty square by how near each side's nearest stack is | -8.4e-4 | -12.3e-4 |
+| The empty squares' span tokens alone | -4.9e-4 | -8.5e-4 |
+| A second level of 32 units reading the clipped units of their own orientation (a ceiling: no engine could keep it up to date) | -3.9e-4 | -9.1e-4 |
+| 32 units from tables addressed by which of a filter's orientations are on, up to the board's turns | -3.3e-4 | -4.8e-4 |
+| Master's shape again, seed 1 | -2.9e-4 | -4.3e-4 |
+| One view's units pooled against the other view's | -2.9e-4 | -4.8e-4 |
+| The second level reading all eight orientations | -2.0e-4 | -4.3e-4 |
+| Products along the whole board, 4x4 matrices, 16 units | -1.5e-4 | -3.5e-4 |
+| The second level reading bits through lookup tables of four | -1.4e-4 | -6.3e-4 |
+| Each filter's units pooled against its own under every turn | +2.0e-4 | +3.0e-4 |
+| The second level reading the units as bits, own orientation | +25.5e-4 | +32.0e-4 |
+| Every line's exact pattern as one token | +43.5e-4 | +52.3e-4 |
+| Every square with its four neighbours as one hashed token | +179.4e-4 | +242.7e-4 |
+| The second level reading the bits of all orientations | +182.6e-4 | +255.3e-4 |
+
+Two fits of master's shape differ by 3e-4 here, so everything from the second level down to the
+whole-board products is nothing. A layer above the first adds nothing even where no engine could
+afford it, lookup tables and orbit tables add nothing, and what is pooled beside the squares adds
+nothing: E138's finding again, that this network is not short of ways to combine its units. Units
+read as bits are worse than nothing, and exact patterns and hashed neighbourhoods far worse: tables
+of rows each seen too rarely to learn. The tokens that say something the stacks do not, what a
+placement would join and whose the empty squares are, are real and small.
+
+The products along lines are ten times the noise. A line's product is a small state machine run
+along it: what a square does to the reading depends on what came before it on the line, which no
+sum of rows can say, and it is what a road is. Along the whole board in one path the same thing is
+worth nothing, so it is the line that matters and not the product. With 4x4 matrices it keeps 85%
+of the gain against the teacher and 77% against results, at a quarter of the arithmetic: the shape
+E156 builds.
+
+Before the lab, the C trainer answered one question on E138's benchmark (64 filters 0.491032, 128
+filters 0.488436): filters confined to a window do not fit as well as whole-board ones. 16 whole
+filters with 112 in a 3x3 window at every place read 0.494043, and with 112 in a 4x4 corner window
+0.492297, both behind 64 whole filters.
+
+One thing found on the way is kept, in the lab and in E157's trainer. Adam moves every weight
+alike, so a unit that sums many inputs is thrown about at the filters' rate and dies: a second
+level reading 1024 bits was dead in six steps, and the head died under 896 pools. Each part now
+takes a share of the step that goes with how many inputs its units sum, and a head past 256 pools
+starts narrower.
+
+Fifteen more shapes are written and checked, and were held when the lines won: cheapest-road and
+conductance layers into the head, sorted pooling, shared and low-rank tables, largest-row and
+sine-read filters, hashed 2x2 blocks, exact 2x3 blocks, more second levels and lookup tables,
+whole-board products with 8x8 matrices, and 128 filters for scale (`lab_queue.txt`).
+
+## E156: line product units in the engine: +56 at equal nodes, +6 on the clock, not kept
+
+E155's find, built in C, with the fast trainer for it and a fit on all the data. Everything is in
+`external/build/scan1126/lines`, a copy of `src` with the changes; nothing is in `src/`.
+
+**The units.** A 6x6 board has twelve lines, and each is read from either end by either view. A
+reading is the product of six 4x4 matrices, one a square, chosen by what stands there (empty, or
+one of the viewer's 288 tokens, or one of the other side's), scaled by its own size; eight units
+are read off the product, clipped and rounded as a filter's are. A line's class is its distance
+from the edge, and a class's eight readings are squared and pooled as a filter's eight orientations
+are: 48 pools beside master's 128, into the same head. 166,176 matrix entries, held as floats.
+
+**The engine.** A line's units depend on its six squares alone, so they are kept in a table by the
+line's exact contents: the key is the class and six 10-bit names, and one 64-byte entry holds both
+views and both ends, already squared and summed. A frame carries its twelve keys, each changed by
+a difference when a square changes, and 96 bytes of pools; the entries of the old and new keys are
+fetched before the accumulator pass, and a line met before costs one add and one subtract of a
+register. A new line is computed out of line, in floats, in a fixed order with no contraction, so
+every build reads the same units. Searching, a move changes 5.1 lines and 3% of them are new at
+2^16 entries; a new one costs about 650 cycles, where a carry without lines costs 556.
+
+| On 6x6 positions, against master's source built the same way | Speed |
+|---|---|
+| The head reading 176 pools, no lines | 0.96 |
+| Lines with 4x4 matrices, master's tree (the line weights of the head zero) | 0.87 |
+| Lines with 6x6 matrices, master's tree | 0.83 |
+| The fitted network, alone / seven copies at once | 0.93 / 0.92 |
+
+The first version that worked ran at 0.83 and 0.77. What paid: the table by whole lines, the keys
+carried by differences, the early fetch, a clip without branches (an unpredictable one cost a
+third of a new line), and keeping the new-line code out of the carry (inlined, it slowed every
+node). What did not: a table of half lines (new lines come from new tokens, so their halves are as
+new), the four readings in step, fetching a new token's matrices early, and matrices kept warm.
+Only 6x6 has lines, so the mixed bench hides two thirds of the cost: `BENCH_SIZE=6` measures it.
+`linecheck` holds the engine to the lab's arithmetic, selftest holds carried keys and pools equal
+to a refresh on random line weights (invariant 14), and with master's network the bench is
+master's 932009.
+
+**The trainer.** nntrain with the line weights after the rest of the model, so a seed draws
+master's first weights. Matrices start at the identity with noise and decay towards it. On the
+card a reading is 16 threads, one a matrix entry, and what many readings share (probes, biases,
+the empty square's matrices) is summed inside a position before one atomic add. The units are
+rounded in the fit as the engine rounds them. `yapper nncheck` holds the card's gradients to a
+smooth double-precision loss: every kind of line weight agrees to 1e-5, at the first weights and
+after 400 steps. The kernel fits 1.2M positions a second against master's 1.96M: 5 h 01 for all
+the data, where master's fit took 2 h 53.
+
+**The fit.** E134's recipe, list and seed, so it pairs with master's network (E143):
+
+| Epoch | Master, held out / results | Lines | Difference |
+|---|---|---|---|
+| 1 | 0.494759 / 0.450882 | 0.491504 / 0.446463 | -32.6e-4 / -44.2e-4 |
+| 4 | 0.492984 / 0.448205 | 0.489762 / 0.444197 | -32.2e-4 / -40.1e-4 |
+| 8 | 0.489730 / 0.444531 | 0.487054 / 0.441339 | -26.8e-4 / -31.9e-4 |
+| 12 | 0.485058 / 0.439711 | 0.482904 / 0.436768 | -21.5e-4 / -29.4e-4 |
+| 16 | 0.481695 / 0.436024 | 0.479952 / 0.433324 | -17.4e-4 / -27.0e-4 |
+| averaged | 0.481057 / 0.435471 | **0.479465 / 0.433003** | **-15.9e-4 / -24.7e-4** |
+
+The lead on the fitted positions is steady at 15e-4 throughout, but held out it starts at the
+lab's size and halves from the sixth epoch on, as the step falls: master's filters make up late
+part of what the lines give at once. The engine reads 1.40 hundredths from its fit, worst 8, where
+master's reads 0.64 and 4. That is rounding and not a mismatch: the head's weights on the line
+pools are 2.7 times its weights on the filter pools (74% of their summed squares on 27% of the
+weights, `headweights.py`), so the same rounding of a pool moves the score further.
+
+**At equal nodes.** 100,000 nodes a move, 6x6, 6s_4ply, seed 1, 1000 games against master built
+the same way: **+56.1 +/- 17.3** (+429 -269 =302, pairs [31, 78, 171, 140, 80]).
+
+**On the clock.** 8+0.08, [0, 10], seed 156, 7 at once, the same two builds. The user stopped it at
+862 games: **+6.4 +/- 16.8** (+257 -241 =364, pairs [34, 89, 163, 117, 28], LLR +0.20 of 2.94), no
+game lost on time. Not passed, and not kept.
+
+Fifty Elo went between the two matches for 7% to 8% of the speed. That is E128's rate again, 4 to 7
+Elo a percent, unless part of it went to depth: a move at 8+0.08 gets several times 100,000 nodes,
+and a match at equal nodes that deep would tell the two apart. Open besides: the lines' own step
+and decay, since the held-out lead halves over the fit; and the head's 4%.
+
+## E157: a much bigger network, stopped for want of data
+
+The user asked for one fit of a network sized to about a million nodes a second, wider in both
+its filters and its head, to see whether size pays for speed on all the data. Sized with master's
+network padded with zeros, so that the nodes are master's (`external/build/scan1126/big`, 6x6
+positions, against master's 2.8M nodes a second):
+
+| Filters | Head | Speed |
+|---|---|---|
+| 256 | 32 then 64 | 0.49 |
+| 256 | 64 then 64 | **0.35** |
+| 256 | 64 then 96 | 0.37 |
+| 256 | 96 then 96 | 0.31 |
+
+256 filters with a 64-64 head, where master has 64 and 16-32, was fitted. A block of the kernel
+holds 1024 threads, so a thread takes four hidden units (E91's way, on today's kernel), and 256
+filters is the most its shared memory holds. At master's shape the trainer writes master's network
+byte for byte. The head's first layer is capped at 0.75 so that 512 pools fit 32 bits, starts
+narrower and steps by its share (E155). It fits at a quarter of master's speed.
+
+| Epoch | Held out / results | Less master | Less E156's lines |
+|---|---|---|---|
+| 1 | 0.491163 / 0.444808 | -36.0e-4 / -60.7e-4 | -3.4e-4 / -16.6e-4 |
+| 2 | 0.490318 / 0.443899 | -39.3e-4 / -63.4e-4 | -7.3e-4 / -18.7e-4 |
+| 3 | 0.489508 / 0.443134 | -39.1e-4 / -61.8e-4 | -6.7e-4 / -18.9e-4 |
+| 4 | 0.489112 / 0.442047 | -38.7e-4 / -61.6e-4 | -6.5e-4 / -21.5e-4 |
+| 5 | 0.488283 / 0.441324 | -39.6e-4 / -64.3e-4 | -6.9e-4 / -21.6e-4 |
+| 6 | 0.487378 / 0.440398 | -41.0e-4 / -63.6e-4 | -9.9e-4 / -23.4e-4 |
+
+The user stopped it in the seventh epoch of sixteen. On its fitted positions it led master by
+59e-4 and held out by 40e-4, where E156's lines lead by 16e-4 fitted and 32e-4 held out at the
+same epochs: the size fits its positions faster than it learns the game, and a network this size
+wants more data first. No network was written and none was played. For scale, the lines' lead
+costs 7% of the speed and this one 65%. The trainer and the trees stay for when there is more data.
+
+## E158: a node that must answer a road lists only the answers, level
+
+Where the other side has a road to complete, only a move that may stop it is searched. Master made
+and scored the whole list and skipped the rest one at a time, and at a cutoff its history malus fell
+on every move ahead of the cut, the skipped ones too, so a move lost history at a node where it was
+never asked. Four of the 2026-11-29 code review's readers found it. E158 keeps only the answers and
+the table move when the list is made, and gives the malus only to moves searched. Bench 1,025,317.
+
+At 8+0.08 against master, [0, 5], 6s_4ply, up to 4,000 games: +1035 -1015 =1950, **+1.7 +/- 6.9**,
+pairs [87, 464, 870, 500, 79], LLR -0.31, inconclusive at the cap. Not kept: whatever the skipped
+moves' lost history cost, it was not costing games.
+
+## E159: aspiration widened from the score returned, inconclusive at +6.5
+
+When a search fails outside its window, the window was widened from the bound it failed, however
+far beyond it the score came back. Two of the 2026-11-29 code review's readers found it (01, 15).
+E159 widens from the score returned instead, by the same AspirationWindow (21) grown by
+AspirationGrowth. On E162 (bench 837,192), against it, 8+0.08, [0, 5]: 4,000 games, +1045 -970
+=1985, **+6.5 +/- 6.7**, pairs [63, 473, 862, 530, 72], LLR +1.72, inconclusive at the cap. Not
+kept on this test, though it leans the right way.
+
+## E160: the singular search at the table entry's parity, lost
+
+The singular test compares a search without the table move, at (depth - 1) / 2, against the
+table's score less a margin, and that score came from a search to entry.depth. Half the time the
+two end with different sides to move, where E75 measured swings of 40 to 80 against a margin of 15
+to 25 (review 23). E160 adds a ply to the excluded search when its parity differs from the entry's,
+as ProbCut keeps its reduction even. On E162 (bench 849,940), against it, 8+0.08, [0, 5]:
+3,794 games, +903 -961 =1930, **-5.3 +/- 7.1**, pairs [76, 500, 807, 434, 80], LLR -2.98, failed.
+The extra ply makes each test dearer, and the test was not misled often enough to pay for it.
+
+## E161: the prior sees the game's last two moves, stopped level
+
+The prior scores a node's moves in the context of the two moves before it, and took them from the
+moves searched, so at the root it saw neither and at ply 1 only one, as four of the 2026-11-29 code
+review's readers found (01, 04, 06, 23). E161 has the game's last two moves reach the search in its
+limits, from TEI's `position`, bench and datagen, and the prior reads them where the tree is too
+short. Bench 1,005,149 on E162; only the bench positions given as moves change. On E162, against it,
+8+0.08, [0, 5]: stopped by hand at 1,554 games, the user's call to save time, +370 -385 =799, **-3.4
++/- 10.9**, pairs [26, 205, 340, 170, 36], LLR -0.93. Not kept. The root's order comes mostly from
+the iterations before it, so what the prior saw there could matter little.
+
+## E162: continuation history with keys that tell moves apart, +38
+
+E41's table for the move two plies back and the replies table E65 removed were both keyed by the
+move's low byte. That byte puts a flat placed on a square together with every spread east from it,
+a wall with the spreads south and a capstone with those west: E40's fault in the main history, whose
+fix was worth +121.7. E162 keeps history in the context of the move one ply back and the move two
+plies back, each a table by side, by that move, and by this one. A move before is keyed by square
+and stone if placed, by end square and direction if spread. A move now is keyed by square and
+stone, or by square, direction and carry. That makes 448 by 2240 entries of 16 bits, 4 MB for each
+ply back. Ordering adds ContWeight/16 (16) of the two entries to the main history. A cutoff gives
+the bonus and malus the main history gets, levelled off at ContLimit (6300), the main history's
+limit. Neither knob is tuned. Bench 880,653.
+
+At 8+0.08 against master, [0, 5], 6s_4ply: passed at 862 games, +261 -166 =435, **+38.4 +/- 14.8**,
+pairs [12, 73, 179, 142, 25], LLR +2.96. The experiments queued behind it were moved onto it and
+played against it. Release and tune builds bench as it does, perft passes, and selftest passes
+1,057,232,816 checks on the build staged with E168 and E170.
+
+## E164: a reduced move that leaves a road to place gets its ply back, level
+
+Review 16: a quiet move reduced late in the list can leave its side a road to complete with one
+placement, a threat the reduced search then reads a ply short. E80 tested for that at every move
+and took a third longer to depth 12. Here the child knows it for free, from the road floods it
+makes anyway. The parent tells the child how much it was reduced. A child whose mover now has a
+road gap on an empty square takes back up to LmrThreat (1) of those plies. On E162 (bench
+824,891), against it, 8+0.08, [0, 5]: 4,000 games, +977 -984 =2039, **-0.6 +/- 6.9**, pairs
+[93, 471, 871, 480, 85], LLR -1.24, inconclusive at the cap. Not kept.
+
+## E167: what ProbCut's own shallow search ends on, counted
+
+ProbCut searches the node itself four plies shallower against a bound 100 past beta, so the
+shallow search can be settled by that same node's reverse futility, a cut on the evaluation alone,
+or by its table entry or a ProbCut of its own. A counting copy of master
+(`external/build/night1129/pcount`) recorded at every try how the shallow search ended, and after
+every cut searched the node to its full depth with ProbCut off, to see whether it really failed
+high. Bench's positions at depth 16, 83M nodes:
+
+| Depth | Tries | Cuts | Wrong | Shallow search ended on reverse futility: cuts, wrong |
+|---|---|---|---|---|
+| 7-9 | 185,927 | 129,261 | 712 (0.55%) | 29,759, 164 (0.55%) |
+| 10-12 | 15,186 | 9,460 | 34 (0.36%) | 1,998, 4 (0.20%) |
+| 13+ | 464 | 195 | 0 | none |
+
+A cut that reverse futility settled is as often right as any other, so nothing there needs a
+guard. The ones a null move settled are the weak kind, 11 wrong of 69 at depths 10-12, too few to
+matter. The full search after each cut runs on a table the shallow one has filled, so the count
+leans towards agreement; it still says ProbCut's cuts are wrong once in two hundred.
+
+## E168: the prior's last step as one multiply-add, 2-3% faster
+
+The prior's rows were read from the compiled table wherever it happened to start, so every other
+32-byte row crossed a cache line, and finish() clamped, weighed and summed its lanes one by one.
+E168 copies the rows to an aligned buffer when the prior is installed, and finishes with one AVX2
+multiply-add. The linear lane rides in it as a sixteenth unit that is never clamped, weighted so
+the final shift turns it into 256ths, which is exact while that lane has no output weight of its
+own, as no table has had. spread_parts is inlined, and skipped when nothing is needed. The
+portable finish stays for builds without AVX2. Bench 932,009, as master. On 20M random
+accumulators the fold matched the old finish every time.
+
+On e127's race (one core, 300,000 nodes a position, seven interleaved rounds, every build on
+master's tree at every position):
+
+| Tree | Set a, 25 positions | Set b, 116 positions |
+|---|---|---|
+| E168, the prior | **+2.9%** [+1.4, +3.9] | **+2.1%** [+1.8, +3.0] |
+| E169, the first moves | +1.0% [-1.0, +1.8] | +0.4% [-0.8, +0.9] |
+| E170, two fixes | +0.2% [-1.6, +1.5] | |
+
+Kept. Release and tune builds bench as master, perft passes, and selftest passes with E162.
+
+## E169: the first moves from where scoring found them, not kept
+
+Review 13: the table move and the killers are found by four scans of the list after scoring, and
+late move pruning asks only after a move has been picked. E169 has score_moves note where each one
+sits and swaps it into place, and asks late move pruning before the pick and before the list is
+made. Bench as master, and +1.0% then +0.4% (above), inside the noise. Not kept.
+
+## E170: the reductions' cap and the search's clock, bench unchanged
+
+Two bugs from the review, fixed together because neither moves a node at master's settings. The
+cap on late move and answer reductions was depth - 2. At depth 1 with LmrDepth 1, as the datagen
+build that played gens 17 and 18 ran, that is -1: an extension, and a re-search. It is now
+max(depth - 2, 0). The search's clock read timespec_get(TIME_UTC), which jumps when the system
+clock is set. It now reads a monotonic counter, QueryPerformanceCounter or CLOCK_MONOTONIC, in
+thread.c. Bench 932,009 in all three builds, perft passes, and six clocked games at 2+0.02 had no
+time loss.
+
+## E171: the table move's lines sent for early, level
+
+Review 13 put 9.5% of the profile on the table probe's first touch of its line, and asked for the
+child's line to be sent for sooner. E171 adds board_key_after(), the key after a move without
+making it. A node with a legal table move sends for that child's table line and eval-cache slot
+before it builds its frame and runs ProbCut and the null move. The null move's child sends for its
+own two lines as it is made. Bench as master. On 72M moves of a depth-16 bench the new key matched
+the made move's every time.
+
+On e127's race: set a +0.0% [-1.4, +1.9], set b +0.7% [-0.7, +2.1], inside the noise on a quiet
+machine. Not kept. The review's sibling prefetch, the next move's line sent for while this one is
+searched, was not built. Neither was timing with seven engines running, where memory waits are
+longer.
+
 ## Mistakes worth not repeating
 
+- **At fixed nodes a match plays each opening once.** Both builds repeat themselves, so a pair
+  from an opening already played is the same two games, counted again. E144's regime test ran to
+  3,898 games on 1,000 openings and passed on 2,000 distinct ones that alone were inconclusive.
+  match.py refuses more pairs than openings at fixed nodes or depth since 2026-11-29, and mkbook
+  keeps one opening per position, transpositions and the board's turns and mirrors counted as one.
+  The books it built before hold 977 positions in 6x6's 1,000 lines, 434 in 4x4's and 12 in
+  3x3's 72.
 - **A gain at equal nodes is not a gain until its cost has been on the clock.** The prior from
   depth 1 read +47 at 200,000 nodes a move, and three ways of having it for less were built
   before the plain thing was played at 8+0.08, where it read -15, E100. One match on the clock

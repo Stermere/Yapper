@@ -14,6 +14,7 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
+import itertools
 import math
 import os
 import random
@@ -40,6 +41,32 @@ def search_score(engine: Engine, opening: str, depth: int) -> int:
             score = int(words[words.index("cp") + 1])
 
 
+def stone_colors(plies: int) -> list[int]:
+    """The colour of the stone each ply places: the first two are the opponent's."""
+    return [1 - k if k < 2 else k % 2 for k in range(plies)]
+
+
+def position_class(opening: list[str], where: dict[str, tuple[int, int]], size: int) -> tuple:
+    """One key for every opening that reaches the same position, by transposition or by turning
+    and mirroring the board: each would be the same game twice at fixed nodes."""
+    colors = stone_colors(len(opening))
+    best = None
+    for turn in range(8):
+        stones: list[list[tuple[int, int]]] = [[], []]
+        for name, color in zip(opening, colors):
+            r, f = where[name]
+            if turn & 4:
+                r, f = f, r
+            if turn & 2:
+                r = size - 1 - r
+            if turn & 1:
+                f = size - 1 - f
+            stones[color].append((r, f))
+        key = (tuple(sorted(stones[0])), tuple(sorted(stones[1])))
+        best = key if best is None or key < best else best
+    return best
+
+
 def main() -> int:
     default_engine = "./yapper.exe" if os.name == "nt" else "./yapper"
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -59,15 +86,27 @@ def main() -> int:
     engine.send(f"setoption name HalfKomi value {args.halfkomi}")
     engine.send(f"teinewgame {args.size}")
 
-    squares = [takref.square_name(r, f) for r in range(args.size) for f in range(args.size)]
-    # A small board has fewer openings than were asked for; then every one of them is kept.
-    wanted = min(args.count * args.sample, math.perm(len(squares), args.plies))
-    count = min(args.count, wanted)
-    scored: dict[str, int] = {}
-    while len(scored) < wanted:
-        opening = " ".join(rng.sample(squares, args.plies))
-        if opening not in scored:
-            scored[opening] = search_score(engine, opening, args.depth)
+    where = {takref.square_name(r, f): (r, f) for r in range(args.size) for f in range(args.size)}
+    squares = list(where)
+    # Positions, not move orders: one opening of each, so no game is played twice. A small board
+    # has fewer than were asked for; then every one of them is kept.
+    if math.perm(len(squares), args.plies) <= 100_000:
+        classes = {}
+        for opening in itertools.permutations(squares, args.plies):
+            classes.setdefault(position_class(list(opening), where, args.size), " ".join(opening))
+        candidates = list(classes.values())
+        rng.shuffle(candidates)
+        candidates = candidates[: args.count * args.sample]
+    else:
+        seen, candidates = set(), []
+        while len(candidates) < args.count * args.sample:
+            opening = rng.sample(squares, args.plies)
+            key = position_class(opening, where, args.size)
+            if key not in seen:
+                seen.add(key)
+                candidates.append(" ".join(opening))
+    count = min(args.count, len(candidates))
+    scored = {opening: search_score(engine, opening, args.depth) for opening in candidates}
     engine.close()
 
     # The engine's opinion of an even position drifts with komi and with the evaluation, so

@@ -27,6 +27,30 @@
  * a tune on local pipes would push it toward flagging. */
 #define MOVE_OVERHEAD_MS 20
 
+/* A move as what came before: a placement by square and stone, a spread by where it ended and
+ * which way it went. A table keyed by the low byte instead puts a flat on a square with every
+ * spread east from it, which is what E41's and the replies' tables were, and E40 fixed in the
+ * main history. */
+#define CONT_ROWS 448
+/* A move as what follows: a placement by square and stone, a spread by square, way and carry. */
+#define CONT_COLS 2240
+
+static inline int cont_row(Move m) {
+    if (move_is_place(m)) {
+        return move_square(m) * 3 + (int)move_stone(m);
+    }
+    const int dir = (int)move_direction(m);
+    const int end = move_square(m) + DirectionStep[dir] * __builtin_popcount(move_pattern(m));
+    return 192 + end * 4 + dir;
+}
+
+static inline int cont_col(Move m) {
+    if (move_is_place(m)) {
+        return move_square(m) * 3 + (int)move_stone(m);
+    }
+    return 192 + (move_square(m) * 4 + (int)move_direction(m)) * 8 + move_carry(m) - 1;
+}
+
 typedef struct Worker {
     Board board;
     u64 nodes;
@@ -47,6 +71,9 @@ typedef struct Worker {
     /* By side, then the whole move. Square plus kind put every spread from a square in one
      * direction in one slot, and a spread east in a flat placement's, whatever it carried. */
     i32 history[2][65536];
+    /* History in the context of a move before: [plies back - 1][side][that move][this move], by
+     * the keys of cont_row() and cont_col(). In 4.0 MB each, a node reads one row of each. */
+    i16 cont[2][2][CONT_ROWS][CONT_COLS];
     Move played[MAX_PLY + 1];
     /* What the searches so far found the evaluation short by, for the side to move, in 4096ths:
      * at any node of that side, then beyond that after the move that led to the node, and after
@@ -107,11 +134,7 @@ static inline void eval_cache_prefetch(u64 hash) {
     __builtin_prefetch(&EvalCache[eval_cache_key(hash) & (EVAL_CACHE_SIZE - 1)]);
 }
 
-static i64 now_ms(void) {
-    struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
-    return (i64)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
+static i64 now_ms(void) { return clock_ms(); }
 
 /* In hundredths, divided out in floating point so no reduction is lost to integer division. */
 void search_retune(void) {
@@ -140,6 +163,7 @@ void search_clear(void) {
     memset(EvalCache, 0, EVAL_CACHE_SIZE * sizeof(u64));
     memset(Search.killers, 0, sizeof(Search.killers));
     memset(Search.history, 0, sizeof(Search.history));
+    memset(Search.cont, 0, sizeof(Search.cont));
     memset(Search.corr_side, 0, sizeof(Search.corr_side));
     memset(Search.corr_last, 0, sizeof(Search.corr_last));
     memset(Search.corr_own, 0, sizeof(Search.corr_own));
@@ -196,6 +220,24 @@ static inline i32 *history_slot(Worker *w, int us, Move m) { return &w->history[
 
 static inline void history_update(i32 *slot, int bonus) {
     *slot += bonus - *slot * abs(bonus) / HistoryLimit;
+}
+
+/* The row of continuation history `back` plies before the node at `ply`, or NULL with no move
+ * there: the root, the ply after it, and after a null move. */
+static inline i16 *cont_rows(Worker *w, int us, int ply, int back) {
+    const Move before = ply >= back ? w->played[ply - back] : MOVE_NONE;
+    return before == MOVE_NONE ? NULL : w->cont[back - 1][us][cont_row(before)];
+}
+
+static inline void cont_update(Worker *w, int us, int ply, Move m, int bonus) {
+    const int col = cont_col(m);
+    for (int back = 1; back <= 2; back++) {
+        i16 *row = cont_rows(w, us, ply, back);
+        if (row) {
+            const int value = row[col];
+            row[col]        = (i16)(value + bonus - value * abs(bonus) / ContLimit);
+        }
+    }
 }
 
 #define CORR_GRAIN 4096
@@ -416,9 +458,14 @@ static void score_moves(Worker *w, const Move *moves, i32 *scores, int count, Mo
         near_theirs     = b->ply >= 2 ? board_road_near(their_ends, empty) : 0;
     }
 
+    const i16 *cont1 = cont_rows(w, us, ply, 1), *cont2 = cont_rows(w, us, ply, 2);
     for (int i = 0; i < count; i++) {
         const Move m = moves[i];
         i32 score    = w->history[us][m];
+        if (cont1 || cont2) {
+            const int col = cont_col(m);
+            score += ContWeight * ((cont1 ? cont1[col] : 0) + (cont2 ? cont2[col] : 0)) / 16;
+        }
         if (m == tt_move) {
             score += 1 << 28;
         } else if (m == killer_a) {
@@ -764,9 +811,11 @@ static int search(Worker *w, int alpha, int beta, int depth, int ply, bool cut_n
             if (depth >= LmrDepth && searched >= LmrMoves && !threats) {
                 reduction = LmrTable[depth < 63 ? depth : 63][searched < 63 ? searched : 63];
                 reduction += cut_node * LmrCutNode - pv_node * LmrPvNode;
-                reduction = reduction < 0 ? 0 : reduction > depth - 2 ? depth - 2 : reduction;
+                const int most = depth > 2 ? depth - 2 : 0;
+                reduction      = reduction < 0 ? 0 : reduction > most ? most : reduction;
             } else if (threats && !root && depth >= LmrDepth && searched >= AnswerFrom) {
-                reduction = AnswerReduce < depth - 2 ? AnswerReduce : depth - 2;
+                const int most = depth > 2 ? depth - 2 : 0;
+                reduction      = AnswerReduce < most ? AnswerReduce : most;
             }
 
             if (searched == 1) {
@@ -815,12 +864,14 @@ static int search(Worker *w, int alpha, int beta, int depth, int ply, bool cut_n
                                           ? depth * depth * HistoryBonusMul
                                           : HistoryBonusMax;
                     history_update(history_slot(w, us, m), bonus);
+                    cont_update(w, us, ply, m, bonus);
                     const Move *tried = i < first_count ? first : moves;
                     for (int j = 0; j < i; j++) {
                         if (tried[j] == excluded) {
                             continue;
                         }
                         history_update(history_slot(w, us, tried[j]), -bonus);
+                        cont_update(w, us, ply, tried[j], -bonus);
                     }
                     break;
                 }

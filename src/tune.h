@@ -63,6 +63,10 @@
     X(HistoryBonusMax,     3698,  500,  16000)                                              \
     X(HistoryLimit,        6300,  4096, 65536)                                              \
     X(HistoryKeep,         12,    0,    16)                                                 \
+    /* History by the move before: the other side's last and the mover's own before it.     \
+     * Sixteenths of each added to the order; entries level off at the limit. */            \
+    X(ContWeight,          16,    0,    32)                                                 \
+    X(ContLimit,           6300,  1024, 32000)                                              \
     /* The move prior, from this depth: history units for each 256th of a nat. */          \
     X(PriorWeight,         5,     0,    24)                                                 \
     X(PriorDepth,          4,     1,    6)                                                  \
