@@ -191,13 +191,13 @@ int main(int argc, char **argv) {
            "               perft <size> <depth> [position] |\n"
            "               datagen <out> <games> <seed> <nodes> [size] [generation] [openings] |\n"
            "               nntrain <folder> <keep one in> <lambda> <epochs> <threads>\n"
-           "                       [--seed n] [--rate r] [--warm | --from net<size>.h...]\n"
+           "                       [--seed n] [--rate r] [--warm | --from net<size>.bin...]\n"
            "                       [--block millions]\n"
            "                       [--share size=part]... [--join size=epoch]...\n"
            "                       [--lambda size=lambda]... [--decay d]\n"
            "                       [--scale [size=]s]... [--status file] [--smooth n]\n"
            "                       <games or @list>...] |\n"
-           "               policyfit <policy_net.h> <keep one in> <epochs> <threads>\n"
+           "               policyfit <policy.bin> <keep one in> <epochs> <threads>\n"
            "                         [--seed n] [--rate r] <games>...]\n");
 #else
     printf("usage: yapper [tei | bench [depth] | perft <size> <depth> [position]]\n");

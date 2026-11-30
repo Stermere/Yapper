@@ -8,9 +8,11 @@ This engine writen entirely by AI with some human guidance. No other engines cod
 
 ## Build
 
-Any C17 compiler. No dependencies.
+Any C17 compiler. No dependencies. The networks are kept in [git LFS](https://git-lfs.com), so
+fetch them once after cloning:
 
 ```sh
+git lfs pull         # the networks, nets/*.bin
 make                 # for this machine
 make ARCH=generic    # no CPU assumptions, for ARM and everything else
 make check           # perft, selftest and bench

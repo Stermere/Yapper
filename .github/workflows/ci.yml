@@ -13,6 +13,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # The networks live in git LFS. Cached by their ids, so a run spends none of the LFS
+      # bandwidth unless a network changed.
+      - name: List the networks
+        shell: bash
+        run: git lfs ls-files --long | cut -d ' ' -f1 | sort > .lfs-ids
+      - uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-ids') }}
+      - name: Fetch the networks
+        shell: bash
+        run: git lfs pull
       - name: Build with no CPU assumptions
         run: make ARCH=generic
       - name: Gate
@@ -25,6 +37,18 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
+      # The networks live in git LFS. Cached by their ids, so a run spends none of the LFS
+      # bandwidth unless a network changed.
+      - name: List the networks
+        shell: bash
+        run: git lfs ls-files --long | cut -d ' ' -f1 | sort > .lfs-ids
+      - uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-ids') }}
+      - name: Fetch the networks
+        shell: bash
+        run: git lfs pull
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64

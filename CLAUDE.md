@@ -40,6 +40,10 @@ On Windows, `make` is MSYS2's and must run from PowerShell, with `C:\msys64\ucrt
 `C:\msys64\usr\bin` on PATH. From Git Bash it exits 127 without a word: the two MSYS
 runtimes collide.
 
+The networks are `nets/*.bin` in git LFS, so a clone needs `git lfs pull` before `make`; one still
+an LFS pointer stops the build. Never commit a network as a C header again: the build makes those
+under `build/nets/`, which is ignored.
+
 ## Non-negotiable invariants
 
 Breaking any of these silently destroys the ability to measure progress, which is worse
@@ -152,8 +156,9 @@ pass.
 | Path | Contents |
 |---|---|
 | `src/` | the engine, flat |
-| `src/net3.h` to `src/net8.h` | each size's network, written by `yapper nntrain`; a size without one only counts flats, and only the size in play is loaded into a table |
-| `src/policy_net.h` | the move prior's network, written by `yapper policyfit`; a table of another shape is ignored and the prior is flat |
+| `nets/net3.bin` to `nets/net8.bin` | each size's network, in git LFS, written by `yapper nntrain`; a size without one only counts flats, and only the size in play is loaded into a table |
+| `nets/policy.bin` | the move prior's network, in git LFS, written by `yapper policyfit`; a table of another shape is ignored and the prior is flat |
+| `src/netembed.c` | the build's converter: turns each `nets/*.bin` into a header under `build/nets/`, so the binary carries its networks; format in `docs/DATA.md` |
 | `src/tune.h` | every tunable, with its default and range: constants, or TEI options under `make TUNE=on` |
 | `src/test/` | selftest, in the binary on purpose |
 | `tests/perft/` | `published.perft` from other engines, `sealed.perft` from takref |

@@ -11,8 +11,10 @@
 #include "bitboard.h"
 #include "movegen.h"
 
-#if __has_include("policy_net.h")
-#include "policy_net.h"
+/* The prior's weights, from nets/policy.bin by way of the build. */
+#if __has_include("nets/policy.h")
+#include "nets/policy.h"
+#define POLICY_NET 1
 #endif
 
 /* A neighbour of a placement, as one of these: empty, then each side's flat, wall, capstone and
@@ -77,8 +79,11 @@ static bool FinishFold;
 
 void policy_install(const i16 *rows, const i16 *bias, const i16 *out) {
     if (!rows) {
-#if defined(POLICY_NET_FEATURES) && defined(POLICY_NET_LANES)
-        if (POLICY_NET_FEATURES == F_COUNT && POLICY_NET_LANES == POLICY_LANES) {
+#if defined(POLICY_NET)
+        /* A table fitted for other features is left out, and the prior is flat. */
+        if (sizeof(PolicyNetRows) == sizeof(i16) * F_COUNT * POLICY_LANES &&
+            sizeof(PolicyNetBias) == sizeof(i16) * POLICY_LANES &&
+            sizeof(PolicyNetOut) == sizeof(i16) * POLICY_LANES) {
             rows = PolicyNetRows;
             bias = PolicyNetBias;
             out  = PolicyNetOut;

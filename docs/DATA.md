@@ -125,11 +125,12 @@ What a position gives a trainer, with nothing regenerated:
 
 ## Training a network
 
-Each size has a network of its own, `src/net<size>.h`, and a fit writes one for each size its
-games have, into the folder given first. Sizes listed together share the filters where their boards
-overlap, which is how every network up to E97 was fitted, all sizes in one list. A list of one
-size fits that size alone and leaves the other headers as they are, E119. The recipes below are
-as they were run, when the first argument was the one file `src/net.h`:
+Each size has a network of its own, `nets/net<size>.bin`, and a fit writes one for each size its
+games have, into the folder given first: `nets` to play it. Sizes listed together share the filters
+where their boards overlap, which is how every network up to E97 was fitted, all sizes in one list.
+A list of one size fits that size alone and leaves the other networks as they are, E119. Until
+2026-11-29 a network was a C header in `src/`, which the write-ups below still call them. The
+recipes are as they were run, when the first argument was the one file `src/net.h`:
 
 ```sh
 E=external/data/early
@@ -208,7 +209,7 @@ boards did not:
 yapper nntrain <out> 1 0.7 16 8 --decay 0.01 --smooth 4 --seed 0 --block 16 --lambda 4=0.5 @alone-4.list
 ```
 
-A header has no Output array since E143. A trainer reads a header's arrays by name, so an older
+A network has no Output array since E143. A trainer reads a network's arrays by name, so an older
 one still starts a fit, with its straight sum of the pools dropped.
 
 `--join 7=9` keeps 7x7's positions out of every epoch before the ninth. The filters are shared by
@@ -227,15 +228,16 @@ the positions, it hardly moved the network. A file listed again is read once and
 Windows starts no command longer than 32,767 characters, so a long list goes in a file, a path a
 line, `#` for a comment, and is given as `@file`: `ls ... > games.list`, then `@games.list` among
 the games. The arguments are the
-folder the headers go in, the one-in-N positions to keep, `lambda`, the epochs and the threads,
-then the options, then the games. A fit writes a header for each size the games have and no other,
-and a size with no header counts flats. The engine picks up a header the next time it is built.
-After swapping one in by hand, check that bench changed: a copied file can keep an older date, and
-`make` will then quietly do nothing. Bench plays 4x4 to 7x7, so a new 3x3 or 8x8 does not move it.
+folder the networks go in, the one-in-N positions to keep, `lambda`, the epochs and the threads,
+then the options, then the games. A fit writes a network for each size the games have and no
+other, and a size with no network counts flats. The engine picks up a network the next time it is
+built. After swapping one in by hand, check that bench changed: a copied file can keep an older
+date, and `make` will then quietly do nothing. Bench plays 4x4 to 7x7, so a new 3x3 or 8x8 does not
+move it.
 
 The width is `NN_FILTERS` in `src/nn.h`, a multiple of 32, in each of the `NN_SIDES` views, and
-the head is `NN_L2` and `NN_L3`. A header of another shape stops the build, so to fit a new one,
-move the headers aside, build, which then counts flats, and fit.
+the head is `NN_L2` and `NN_L3`. A network of another shape stops the build, so to fit a new one,
+move the networks aside, build, which then counts flats, and fit.
 
 `--seed n`, before the game files, picks other first weights and another order of the
 positions, which is how to see how far two fits of the same games play apart. `--share 8=0.2`
@@ -258,16 +260,16 @@ further, so the mean is the steadier target. The data does not change: the train
 the game it already holds. It gained 16 on E49's games and 28 more on gen 13's: E68, E70.
 
 `--warm` starts each size in the games from the network the binary was built with instead of
-random weights, and `--from net6.h`, given once a size, from that file, so any build can carry on
+random weights, and `--from net6.bin`, given once a size, from that file, so any build can carry on
 any network of its shape; either prints the held-out loss before the first step, so the report says
 what the fit added. Sizes started together must agree where their boards share the grid, as sizes
 fitted together always have; once one has been fitted alone, start it alone. Under `--from`, a
 size in the games with no file of its own starts its head, and any cells no file reaches, from
-random weights, which is how a size can start from another's filters: `--from src/net6.h` with
+random weights, which is how a size can start from another's filters: `--from nets/net6.bin` with
 7x7's games takes 6x6's filters for all of 7x7's lines but the middle one. `--rate r` sets the first
 step's rate, which then falls on the usual cosine; a fit from a network that has already learned
 wants a smaller one than the 0.002 a fit from nothing starts at. A warm fit at a rate near zero
-writes back the header it started from, byte for byte.
+writes back the network it started from, byte for byte.
 
 Only positions the evaluation is really asked about are used. A side able to win on the spot, a
 road being answered, a forced result and the random plies all go to the search rather than to a
@@ -339,7 +341,7 @@ The search's prior over moves, `policy.c`, is fitted on the same games, aimed at
 scored ply played, which is the search's own choice:
 
 ```sh
-yapper policyfit src/policy_net.h 8 4 16 external/data/gen10/6s/*.ydg external/data/gen11/6s/*.ydg
+yapper policyfit nets/policy.bin 8 4 16 external/data/gen10/6s/*.ydg external/data/gen11/6s/*.ydg
 make
 ```
 
@@ -350,5 +352,34 @@ fits 2.25M positions on 6.7 GB of features, about a minute on 16 threads. It end
 scoring the held-out games with the engine's own `policy_logits()` on the rounded weights, which
 must match the last epoch. Files go to threads by their place in the list, so a fit repeats to the
 byte for the same seed and thread count: the staged network is this command's, seed 0, and a
-refit writes the same bytes, E65. A `policy_net.h` written for another set of features is
+refit writes the same bytes, E65. A `policy.bin` written for another set of features is
 ignored and the prior is flat, so after changing the features, build, fit and build again.
+
+## Network files
+
+The networks are `nets/net3.bin` to `nets/net8.bin` and the prior's `nets/policy.bin`, kept in git
+LFS, so a clone needs `git lfs pull` before it builds. The build turns each into a header under
+`build/nets/` with `src/netembed.c`, which it compiles for the host, and the engine includes those,
+so a binary carries its networks and reads no file to play. A file that is still an LFS pointer, or
+is damaged, stops the build: an engine without its network still plays, badly, and says nothing.
+
+A file is named arrays of integers, every number little-endian:
+
+| Bytes | Field |
+|---|---|
+| 4 | `YNET` |
+| 4 | version, 1 |
+| 4 | how many arrays |
+
+and then, for each array:
+
+| Bytes | Field |
+|---|---|
+| 32 | its name, NUL-padded: the C name the engine is built with, `Net6Filters`, `PolicyNetRows` |
+| 4 | bytes a value: 2 or 4, signed |
+| 4 | how many values |
+| 2 or 4 each | the values |
+
+Nothing follows the last array. The format knows no shape: the names and counts are the trainer's,
+the engine checks the counts when it is built, so a new shape needs no new version. `nntrain` and
+`policyfit` write these through `src/netfile.c`.

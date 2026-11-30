@@ -21,6 +21,11 @@
 #  Do not break: `make EXE=<name>` must produce exactly <name> (or <name>.exe)
 #  beside this Makefile, and `CC=` must be honoured.
 #
+#  The networks are nets/*.bin, kept in git LFS: `git lfs pull` after a clone.
+#  Each is turned into a header under build/nets/ by src/netembed.c, built with
+#  HOSTCC (CC by default; set it when CC cross-compiles), so the binary carries
+#  its networks and reads no file to play.
+#
 #  Sources are compiled as one translation unit, because every hot call crosses
 #  files, and LTO would need a linker plugin that not every clang install has.
 #  A full rebuild is seconds, which keeps this file free of dependency tracking.
@@ -37,7 +42,8 @@ ifeq ($(origin CC),default)
 CC := $(shell command -v clang >/dev/null 2>&1 && echo clang || echo gcc)
 endif
 
-SRC := $(wildcard src/*.c) $(wildcard src/test/*.c)
+# netembed.c is the build's converter, run on the host, never part of the engine.
+SRC := $(filter-out src/netembed.c,$(wildcard src/*.c)) $(wildcard src/test/*.c)
 HDR := $(wildcard src/*.h) $(wildcard src/test/*.h)
 
 CFLAGS_WARN := -std=c17 -Wall -Wextra -Wshadow -Wcast-qual -Wstrict-prototypes \
@@ -82,7 +88,8 @@ endif
 
 # What ships is the engine alone. It must bench the same as the full build, since that is
 # what ties it to the build the gates passed on.
-TOOL_SRC := src/datagen.c src/gpu.c src/nntrain.c src/policyfit.c $(wildcard src/test/*.c)
+TOOL_SRC := src/datagen.c src/gpu.c src/netfile.c src/nntrain.c src/policyfit.c \
+            $(wildcard src/test/*.c)
 ifneq ($(findstring release,$(MAKECMDGOALS)),)
     SRC     := $(filter-out $(TOOL_SRC),$(SRC))
     CFLAGS  += -DYAPPER_RELEASE -ffunction-sections -fdata-sections
@@ -98,9 +105,20 @@ else ifneq ($(TUNE),off)
     $(error Unknown TUNE '$(TUNE)': use on or off)
 endif
 
-# A stamp of the flags, so switching ARCH rebuilds instead of handing back the
-# binary built with the other ones.
-FLAGS_NOW := $(CC) $(CFLAGS) $(LDFLAGS)
+HOSTCC   ?= $(CC)
+NETS     := $(wildcard nets/*.bin)
+NET_HDR  := $(NETS:nets/%.bin=build/nets/%.h)
+NETEMBED := build/netembed$(BIN_EXT)
+
+# A header whose network has gone would still be built in.
+NET_STALE := $(filter-out $(NET_HDR),$(wildcard build/nets/*.h))
+ifneq ($(NET_STALE),)
+    $(shell rm -f $(NET_STALE))
+endif
+
+# A stamp of the flags and the networks there are, so switching ARCH or taking a
+# network away rebuilds instead of handing back the binary built before.
+FLAGS_NOW := $(CC) $(CFLAGS) $(LDFLAGS) $(NETS)
 FLAGS_OLD := $(shell cat .buildflags 2>/dev/null)
 ifneq ($(FLAGS_NOW),$(FLAGS_OLD))
     $(shell echo '$(FLAGS_NOW)' > .buildflags)
@@ -114,9 +132,17 @@ debug: $(BIN)
 
 release: $(BIN)
 
-$(BIN): $(SRC) $(HDR) .buildflags
+$(BIN): $(SRC) $(HDR) $(NET_HDR) .buildflags
 	printf '#include "%s"\n' $(SRC:src/%=%) | \
-		$(CC) $(CFLAGS) -Isrc -x c - -o $@ $(LDFLAGS) $(LDLIBS)
+		$(CC) $(CFLAGS) -Isrc -Ibuild -x c - -o $@ $(LDFLAGS) $(LDLIBS)
+
+$(NETEMBED): src/netembed.c src/netfile.c src/netfile.h
+	@mkdir -p build
+	$(HOSTCC) -std=c17 -O2 -Wall -Wextra -Isrc src/netembed.c -o $@
+
+build/nets/%.h: nets/%.bin $(NETEMBED)
+	@mkdir -p build/nets
+	./$(NETEMBED) $< $@
 
 bench: $(BIN)
 	./$(BIN) bench
@@ -152,3 +178,4 @@ format:
 
 clean:
 	rm -f $(EXE) $(EXE).exe .buildflags
+	rm -rf build/nets $(NETEMBED)

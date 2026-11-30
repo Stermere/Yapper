@@ -748,9 +748,9 @@ v0's settings unchanged, on gens 1 to 7: 91.1M positions, 6.07M held out by game
 epochs, in 22 minutes. Held out against results, v1 reached 0.4654 to the hand-written
 evaluation's 0.4782; the held-out games now include gen 7, so these do not compare with E32's. The
 engine reads 0.49 hundredths from its fit on average and 1 at worst. Only `src/net6.h` differs
-from 29c3c14. Bench 10745633, and `make release` the same.
+from 2d3659a. Bench 10745633, and `make release` the same.
 
-Against v0 as committed in 29c3c14, on 6x6 with 2 komi:
+Against v0 as committed in 2d3659a, on 6x6 with 2 komi:
 
 | Conditions | Result |
 |---|---|
@@ -831,7 +831,7 @@ its last stone. v1 counted buried stones as flats to come when the other side co
 first. Its hidden layer never saw the reserves: they reached the output only through the bucket,
 which takes the smaller reserve and so cannot say who is short, and through one linear term.
 
-v3, 75fb3a9 on the `nnue` branch, gives the hidden layer each side's stones left, 0 to 14 exactly
+v3, 595c209 on the `nnue` branch, gives the hidden layer each side's stones left, 0 to 14 exactly
 and 15 or more as one, the way shogi networks see pieces in hand. v1 with its hand weights at zero
 benches 10745633, unchanged. Selftest passes 586,084,324 checks, and two planted bugs, a carry that
 skipped the hands and black's hand added rather than subtracted, failed it 137k and 102k times.
@@ -2684,7 +2684,7 @@ the skip at 0.61, so the straight sum is the main positional path and not a left
 start. Every one of the 48 heads has every second-layer unit weighted in and out. 3x3's buckets 6
 and 7 and 4x4's bucket 7 are still at their starting weights, since no fitted position reaches them.
 
-**The refactor**, committed as the baseline in ed3bbba. One `move_squares()` beside the move accessors, for
+**The refactor**, committed as the baseline in 27a7272. One `move_squares()` beside the move accessors, for
 `nn_move_squares()` and the prior's copy of it. One `board_flat_lead()` and `board_komi()` for the
 four copies of the flat count with komi: `flat_outcome()`, the network's inputs, and twice in the
 prior's context, which now keeps it in `PolicyContext`. The hand order's road masks are built only
@@ -3979,7 +3979,7 @@ shift; the search is worse for the side to move than the evaluation says 22% of 
 300 or more 19% of the time, and where the evaluation is within 250 of level the search's sign
 differs 21% of the time.
 
-**Can the network learn them?** The trainer was rebuilt from git (E70's `nntrain.c` at 968c8f2 with
+**Can the network learn them?** The trainer was rebuilt from git (E70's `nntrain.c` at 2a354a6 with
 E49's network, bench 1485338) with one change, that a record of generation 151 is fitted to its
 search's score alone; with no new data it gives E79's network byte for byte (`fitx.sh v5 0`). With
 the tree's positions listed four times, 10M of 214M (`t4`), on the 154,962 it holds out
@@ -4314,7 +4314,7 @@ to syntaks has closed; it is the evaluation that is short.
 
 ## E86: gen 15's first games, and a trainer that keeps games rather than positions
 
-Gen 15 is 6x6 by E82 (a3417ec, bench 888446) at 20,000 nodes on four rented 16-core machines,
+Gen 15 is 6x6 by E82 (0f89ec0, bench 888446) at 20,000 nodes on four rented 16-core machines,
 rounds of 36,000 games a machine in five sets, so a run stopped after any round is balanced:
 people's PlayTak games 18%, variants of Yapper's own 22%, swings 33%, positions a move off a game's
 line 15% and random plies 12%, as gen 14's with the fourth set new. It stops at a billion positions
@@ -5197,7 +5197,7 @@ the SPRT given the candidate's options; given none, that build benches 631025. `
 passes. Confirmed at 30+0.3 in E107, +34.2 +/- 18.6 against the same start values. The
 gains in self-play since E87 now come to some 120 on the clock: E89's 18, E97's 79.5 and this 22.
 
-**Against syntaks at full strength**, as E82 and E87 were measured: 910ab1d, 8+0.08, 2 komi,
+**Against syntaks at full strength**, as E82 and E87 were measured: e282ebb, 8+0.08, 2 komi,
 6s_4ply on seeds 1 and 2, so E87's 1000 openings, 7 games at once, nothing else running
 (`external/build/e102/gauntlet.sh`), on 2026-11-18. No rerun of E87 beside it.
 
@@ -5394,7 +5394,7 @@ beta was still searched to the full depth. A ply less is cheaper as well: bench 
 
 **The change**, in `external/build/e105`, not in `src/`: one line in `src/tune.h`,
 `SingularNegative` in plies, and one branch after the singular search. Built from `src/` at
-fac59be with the knob at 0 it benches 631025, that commit's count, from `make` and `make TUNE=on`;
+4cc0ad0 with the knob at 0 it benches 631025, that commit's count, from `make` and `make TUNE=on`;
 at 1 it benches 584981, the count of the binary screened. Its clocked SPRT, one ply against none
 at 8+0.08 [0, 10] on E102's values, which passed, started at 13:28 on 2026-11-18 as E102's ended.
 Rebuilt on E102's `src/tune.h` (`patch_negext_e102.py`, the same change), it benches 925847
@@ -5467,8 +5467,8 @@ Against syntaks E102 did 173 worse at 60+1 than at 8+0.08 on the same openings. 
 to 8+0.08 cost some of that? Two matches, one after the other, nothing else running
 (`external/build/e107/run.sh`), from 23:38 on 2026-11-18:
 
-1. E102 (910ab1d, bench 1009458) against the values it started from: the same source with
-   fac59be's `src/tune.h`, bench 631025 (`external/baselines/e102-old.exe`), so everything but
+1. E102 (e282ebb, bench 1009458) against the values it started from: the same source with
+   4cc0ad0's `src/tune.h`, bench 631025 (`external/baselines/e102-old.exe`), so everything but
    the 42 values the tune moved is equal. 30+0.3, four times 8+0.08, Hash 128 MB each, 6s_4ply
    on seed 1, 2 komi as E102's SPRT, 7 at once.
 2. Those old values against syntaks at 60+1, as E102 was there: 2 komi, seed 1's 250 openings,
@@ -5949,7 +5949,7 @@ So 19% more time a game than today's values, about 16% fewer games an hour, wher
 difference, not measured. Against gen 16's own cost it is 11% more a game.
 
 **The gen 17 case, E122 again at datagen's budget.** E87 has no `go softnodes`, so its commit
-(6f79d12) was built again in `external/build/e123/e87src` with only that token added, cut off at 4
+(ec3cd6e) was built again in `external/build/e123/e87src` with only that token added, cut off at 4
 times as its datagen.c was: bench 852343, as the binary that played. At this budget it reaches
 depth 8.25 on budget.py's positions, 13.39 ms a move; today's values reach 7.88.
 
@@ -6066,7 +6066,7 @@ The user heard that syntaks had grown much stronger, and asked for the newest bu
 which stays the yardstick every result since E40 was read against. `main` at 4f224c9 (2026-11-14),
 17 commits past 905022f, built stock as a black box with the network its build fetches, cnet023,
 the newest published; source deleted unread: `external/engines/syntaks-4f224c9.exe`. Today's
-master, 4306fca (bench 1040418, E121's play), against each as E102 was measured: 8+0.08, 2 komi,
+master, c5a6104 (bench 1040418, E121's play), against each as E102 was measured: 8+0.08, 2 komi,
 E87's 1000 openings (6s_4ply, seeds 1 and 2), 7 at once, nothing beside it. No game lost on time.
 
 | Against | Games | Result | Lost by road / on flats |
@@ -6088,7 +6088,7 @@ Logs in `external/games/e126`, script `external/build/e126/gauntlet.sh`.
 
 ## E127: the search's kernels by hand, and what knowing the board's size is worth
 
-A pure speedup of 4306fca: the same move, nodes and score on every position raced, and bench
+A pure speedup of c5a6104: the same move, nodes and score on every position raced, and bench
 1040418. The question was what code specialised by board size would gain. A sampled profile of
 E121's search on its own self-play (`external/build/e127/profile.py`) put the time in a few
 kernels, so each was written by hand and raced alone and together, with and without the size
@@ -6159,7 +6159,7 @@ A wider network costs every move. Input buckets give the filters more weights fo
 move: a view's key picks the plane its rows are read from. The fit keeps a plane every bucket
 shares and each bucket's difference from it, begun at zero, and writes the engine their sum. The
 other sizes' networks are copied into every plane, and with copied weights every build benches
-1040418 with selftest clean. Built on 7506a48 in `external/build/e128`; nothing of it is in `src/`.
+1040418 with selftest clean. Built on 7432b40 in `external/build/e128`; nothing of it is in `src/`.
 
 | Schema | Planes | A view's key |
 |---|---|---|
@@ -6232,7 +6232,7 @@ here, or cost less. A loop for one key a view might take back some of the bucket
 
 ## E129: a deep network, its judgement in a search, and what it costs there
 
-The fixed-depth ladder against both syntaks builds (master 7506a48, 400 games a leg) put the gap in
+The fixed-depth ladder against both syntaks builds (master 7432b40, 400 games a leg) put the gap in
 judgement: the new build (4f224c9) has gained about 460 on the old one at depth 6 alone, where
 Yapper went from +636 to +178. So a value network with depth over the board, in place of one layer
 of whole-board filters: a residual tower on 6x6, fitted by hand-written CUDA in
@@ -7530,6 +7530,16 @@ road gap on an empty square takes back up to LmrThreat (1) of those plies. On E1
 824,891), against it, 8+0.08, [0, 5]: 4,000 games, +977 -984 =2039, **-0.6 +/- 6.9**, pairs
 [93, 471, 871, 480, 85], LLR -1.24, inconclusive at the cap. Not kept.
 
+## E166: a root move that beat the best on the null window kept when the clock stops, lost
+
+At the root, a later move that beats alpha on the null window at full depth is searched again on
+the full window. If the stop lands during that search, the move was dropped and the old best
+played (bug 7, found by readers 08 and 15). E166 plays it instead, scored alpha + 1. Bench 880,653,
+as E162, since bench never stops a search. On E162, against it, 8+0.08, [0, 5]: failed at 2,400
+games, +548 -603 =1249, **-8.0 +/- 8.2**, pairs [32, 304, 595, 225, 44], LLR -2.95. A null window
+win is often taken back on the full window, which is why the search looks again, so the old best
+was the better bet.
+
 ## E167: what ProbCut's own shallow search ends on, counted
 
 ProbCut searches the node itself four plies shallower against a bound 100 past beta, so the
@@ -7602,6 +7612,27 @@ On e127's race: set a +0.0% [-1.4, +1.9], set b +0.7% [-0.7, +2.1], inside the n
 machine. Not kept. The review's sibling prefetch, the next move's line sent for while this one is
 searched, was not built. Neither was timing with seven engines running, where memory waits are
 longer.
+
+## E172: the networks as binary files in git LFS, bench unchanged
+
+The networks were C headers in `src/`, 26 MB of text, and every refit added another 2 to 10 MB to
+the history: `.git` had reached 115 MB. They are now `nets/net3.bin` to `nets/net8.bin` and
+`nets/policy.bin`, 15 MB, in git LFS, in the format docs/DATA.md gives. The build turns each into a
+header under `build/nets/` with `src/netembed.c`, so the binary still carries its networks.
+`nntrain` and `policyfit` write the files, and `nntrain --from` reads them. The headers were then
+taken out of every commit, and the packed history came to 0.6 MB, with the networks' 15 MB beside
+it in `.git/lfs`. Commits from 2026-11-03 on have new hashes, and the ones cited here were changed
+to match.
+
+The files were written from the headers by the trainers' own writer, and every array came back
+from the build value for value. Bench 880,653 from `make`, `make release`, `make TUNE=on` and gcc,
+as before. Bench plays 6x6, so the old and new binaries also searched two positions of every size
+from 3x3 to 8x8 at 150,000 nodes, with the same output line for line. Selftest gave 1,057,232,816
+checks and no failures, and perft passed. A warm `nntrain` at a rate of 1e-30 wrote back
+`net6.bin` and `net8.bin` byte for byte, and its start and engine-against-fit figures matched the
+old build's on the old header. `policyfit` wrote the same table as the old build for the same seed.
+A clone with LFS built and benched the same. A clone without it stopped at the first network with
+`git lfs pull` in the message.
 
 ## Mistakes worth not repeating
 

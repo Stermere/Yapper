@@ -240,10 +240,10 @@ dead. Without it the head stays alive and the network holds out and plays the sa
 **It is integer.** Activations are clipped to [0, 1], where 1 is 255, and squared; each square is
 cut to 16 bits before it is pooled, so the pools are summed in 16 bits. Every layer of the head
 is 16-bit inputs times 16-bit weights summed in 32 bits, and each layer's units are cut back to 16
-bits before the next reads them. A size's header gives its arrays no length, and the engine checks
-the lengths their values give against its own shape, so a build of another shape will not compile
-with it: given a length, C would fill the missing weights with zeros and the engine would play on
-them. Every build scores
+bits before the next reads them. A size's network file gives each array the count the trainer
+wrote, the header the build makes from it gives the array no other length, and the engine checks
+those against its own shape, so a build of another shape will not compile with it: given a
+length, C would fill the missing weights with zeros and the engine would play on them. Every build scores
 alike, so bench is the same from clang, gcc and a build with no CPU assumptions. `nntrain` fits
 on the same rounded weights the engine runs, so the fit is what plays.
 
@@ -266,9 +266,9 @@ bits. A quarter of all evaluations are found there, from other orders of the sam
 the iteration before. Every bit of the key is compared, so the tree is the same node for node, and
 `search_clear()` empties it with the table: E74.
 
-**Every size has its own network, of one shape.** The weights of size n are `src/net<n>.h`: its
-filters with a cell for each of its squares, and its own head. A size without a header counts
-flats. Only the size in play is spread into the table a search reads, tens of megabytes, built
+**Every size has its own network, of one shape.** The weights of size n are `nets/net<n>.bin`, in
+git LFS, which the build turns into C so the binary carries them: its filters with a cell for each
+of its squares, and its own head. A size without a network counts flats. Only the size in play is spread into the table a search reads, tens of megabytes, built
 when a game of that size starts and freed when another size does: `nn_select()`. The weights of
 the other sizes stay in the binary, never read, so the engine holds one table at a time, 55 MB in
 all on 6x6 where the six tables at once came to 150, E119.
@@ -278,7 +278,7 @@ near half of each line counted from one edge and the rest from the other, so siz
 share a corner, an edge and the lines beside it, and only the middle differs. Sharing let the sizes
 with few games learn from 6x6's what stacks and captives are worth: 7x7 and 8x8 gained most, E39.
 Fitted from one list of games, sizes share in that way; fitted from a list of one size, that size
-is fitted alone, and its header is the only one written.
+is fitted alone, and its network is the only one written.
 
 ## Training data
 

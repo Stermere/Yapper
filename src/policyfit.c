@@ -18,6 +18,7 @@
 #include "bitboard.h"
 #include "datagen.h"
 #include "movegen.h"
+#include "netfile.h"
 #include "policy.h"
 #include "thread.h"
 
@@ -404,31 +405,17 @@ static i16 fit_round(double x) {
     return (i16)(q > 32767 ? 32767 : q < -32767 ? -32767 : q);
 }
 
-static bool fit_write_header(const char *out) {
-    FILE *file = fopen(out, "wb");
-    if (!file) {
-        fprintf(stderr, "cannot write %s\n", out);
+/* The prior as nets/policy.bin holds it: the names policy.c is built with. */
+static bool fit_write_net(const char *out) {
+    const NetArray arrays[] = {
+        {"PolicyNetBias", 2, POLICY_LANES, FitBias},
+        {"PolicyNetOut", 2, POLICY_LANES, FitOut},
+        {"PolicyNetRows", 2, (uint32_t)(FitFeatures * POLICY_LANES), FitRows},
+    };
+    if (!netfile_write(out, arrays, (int)(sizeof(arrays) / sizeof(arrays[0])))) {
         return false;
     }
-    fprintf(file,
-            "/* policy_net.h - written by `yapper policyfit`. A row of 16 lanes for each feature "
-            "of\n * policy.c, its 15 units' biases and output weights. */\n// clang-format off\n"
-            "#ifndef POLICY_NET_H\n#define POLICY_NET_H\n\n#define POLICY_NET_FEATURES %d\n"
-            "#define POLICY_NET_LANES %d\n\nstatic const i16 PolicyNetBias[%d] = {",
-            FitFeatures, POLICY_LANES, POLICY_LANES);
-    for (int h = 0; h < POLICY_LANES; h++) {
-        fprintf(file, "%s%d", h ? "," : "", FitBias[h]);
-    }
-    fprintf(file, "};\nstatic const i16 PolicyNetOut[%d] = {", POLICY_LANES);
-    for (int h = 0; h < POLICY_LANES; h++) {
-        fprintf(file, "%s%d", h ? "," : "", FitOut[h]);
-    }
-    fprintf(file, "};\nstatic const i16 PolicyNetRows[%d] = {", FitFeatures * POLICY_LANES);
-    for (int k = 0; k < FitFeatures * POLICY_LANES; k++) {
-        fprintf(file, "%s%d,", k % 16 ? "" : "\n    ", FitRows[k]);
-    }
-    fprintf(file, "\n};\n\n#endif\n");
-    fclose(file);
+    printf("wrote %s\n", out);
     return true;
 }
 
@@ -565,5 +552,5 @@ int policyfit_run(const char *out, int keep, int epochs, int threads, double rat
     fit_report("the prior", &e->score);
     free(e);
     policy_install(NULL, NULL, NULL);
-    return fit_write_header(out) ? 0 : 1;
+    return fit_write_net(out) ? 0 : 1;
 }

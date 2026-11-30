@@ -1,4 +1,4 @@
-/* nntrain.c - fits the networks of the sizes in self-play games and writes src/net<size>.h for
+/* nntrain.c - fits the networks of the sizes in self-play games and writes net<size>.bin for
  * each, so a list of one size's games fits that size alone. It lives in the
  * binary because it reads millions of positions through the board, which would take Python
  * hours, and it reads a position the way play does, through nn_feature() and eval_net_inputs(),
@@ -28,6 +28,7 @@
 #include "eval.h"
 #include "gpu.h"
 #include "movegen.h"
+#include "netfile.h"
 #include "nn.h"
 #include "search.h"
 #include "thread.h"
@@ -1239,84 +1240,73 @@ static bool model_warm(NTModel *model, int sizes, bool *taken) {
     return true;
 }
 
-/* A net<size>.h this trainer wrote, as the weights to start from: what model_warm() takes from a
- * network built in, read from a file instead, so any build can carry on any network. A file of
- * another shape holds other counts than this build's. */
-static bool model_warm_file(NTModel *model, const char *path, bool *taken) {
-    NTFile f = {.path = path};
-    if (!nt_read_file(&f)) {
-        return false;
-    }
-    char *text      = (char *)f.bytes;
-    text[f.size]    = 0;
-    const char *tag = "static const i16 Net";
-    const char *at0 = strstr(text, tag);
-    int size        = 0;
-    if (!at0 || sscanf(at0 + strlen(tag), "%d", &size) != 1 || size < MIN_SIZE || size > MAX_SIZE) {
-        printf("%s is not a network this trainer wrote\n", path);
-        free(text);
-        return false;
-    }
-    static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS];
-    static i16 bias[NN_FILTERS];
-    static i32 skip[NN_BUCKETS * 4];
-    static i16 l2[NN_BUCKETS * NN_L2 * NN_POOLS], l2_skip[NN_BUCKETS * NN_L2 * 3];
-    static i16 l3[NN_BUCKETS * NN_L3 * NN_L2], l4[NN_BUCKETS * NN_L3];
-    static i32 l2_bias[NN_BUCKETS * NN_L2], l3_bias[NN_BUCKETS * NN_L3];
+/* A size's network as named arrays, in the order the file holds them. Names carry the size, which
+ * is how a file says which size it is. */
+static int net_arrays(const NNWeights *w, int size, NetArray *arrays) {
     const struct {
         const char *name;
-        void *values;
+        int width;
         u64 count;
-        bool wide;
-    } arrays[] = {
-        {"Filters", filters, (u64)size * size * NN_INPUTS * NN_FILTERS, false},
-        {"Bias", bias, NN_FILTERS, false},
-        {"Skip", skip, NN_BUCKETS * 4, true},
-        {"L2", l2, NN_BUCKETS * NN_L2 * NN_POOLS, false},
-        {"L2Skip", l2_skip, NN_BUCKETS * NN_L2 * 3, false},
-        {"L2Bias", l2_bias, NN_BUCKETS * NN_L2, true},
-        {"L3", l3, NN_BUCKETS * NN_L3 * NN_L2, false},
-        {"L3Bias", l3_bias, NN_BUCKETS * NN_L3, true},
-        {"L4", l4, NN_BUCKETS * NN_L3, false},
+        const void *values;
+    } parts[] = {
+        {"Filters", 2, (u64)size * size * NN_INPUTS * NN_FILTERS, w ? w->filters : NULL},
+        {"Bias", 2, NN_FILTERS, w ? w->bias : NULL},
+        {"Skip", 4, NN_BUCKETS * 4, w ? w->skip : NULL},
+        {"L2", 2, NN_BUCKETS * NN_L2 * NN_POOLS, w ? w->l2 : NULL},
+        {"L2Skip", 2, NN_BUCKETS * NN_L2 * 3, w ? w->l2_skip : NULL},
+        {"L2Bias", 4, NN_BUCKETS * NN_L2, w ? w->l2_bias : NULL},
+        {"L3", 2, NN_BUCKETS * NN_L3 * NN_L2, w ? w->l3 : NULL},
+        {"L3Bias", 4, NN_BUCKETS * NN_L3, w ? w->l3_bias : NULL},
+        {"L4", 2, NN_BUCKETS * NN_L3, w ? w->l4 : NULL},
     };
-    for (size_t a = 0; a < sizeof(arrays) / sizeof(arrays[0]); a++) {
-        char name[32];
-        snprintf(name, sizeof(name), "Net%d%s[", size, arrays[a].name);
-        char *at = strstr(text, name);
-        at       = at ? strchr(at, '{') : NULL;
-        u64 j    = 0;
-        while (at) {
-            at += strspn(at + 1, " ,\t\r\n") + 1;
-            if (*at == '}') {
-                break;
-            }
-            char *end    = NULL;
-            const long v = strtol(at, &end, 10);
-            if (end == at || j == arrays[a].count) {
-                at = NULL;
-                break;
-            }
-            if (arrays[a].wide) {
-                ((i32 *)arrays[a].values)[j++] = (i32)v;
-            } else {
-                ((i16 *)arrays[a].values)[j++] = (i16)v;
-            }
-            at = end - 1;
-        }
-        if (!at || j != arrays[a].count) {
-            printf("%s: %.*s holds other than %llu weights\n", path, (int)strlen(name) - 1, name,
-                   (unsigned long long)arrays[a].count);
-            free(text);
+    const int count = (int)(sizeof(parts) / sizeof(parts[0]));
+    for (int p = 0; p < count; p++) {
+        snprintf(arrays[p].name, sizeof(arrays[p].name), "Net%d%s", size, parts[p].name);
+        arrays[p].width  = parts[p].width;
+        arrays[p].count  = (u32)parts[p].count;
+        arrays[p].values = parts[p].values;
+    }
+    return count;
+}
+
+#define NET_ARRAYS 9
+
+/* A net<size>.bin this trainer wrote, as the weights to start from: what model_warm() takes from
+ * a network built in, read from a file instead, so any build can carry on any network. A file of
+ * another shape holds other counts than this build's. */
+static bool model_warm_file(NTModel *model, const char *path, bool *taken) {
+    NetArray held[NET_ARRAYS + 1];
+    const int count = netfile_read(path, held, NET_ARRAYS + 1);
+    if (count < 0) {
+        return false;
+    }
+    int size = 0;
+    if (count == 0 || sscanf(held[0].name, "Net%d", &size) != 1 || size < MIN_SIZE ||
+        size > MAX_SIZE) {
+        printf("%s is not a network this trainer wrote\n", path);
+        netfile_free(held, count);
+        return false;
+    }
+    NetArray want[NET_ARRAYS];
+    net_arrays(NULL, size, want);
+    const void *found[NET_ARRAYS];
+    for (int a = 0; a < NET_ARRAYS; a++) {
+        found[a] = netfile_find(held, count, want[a].name, want[a].width, want[a].count);
+        if (!found[a]) {
+            printf("%s: %s is missing or holds other than %u weights\n", path, want[a].name,
+                   (unsigned)want[a].count);
+            netfile_free(held, count);
             return false;
         }
     }
-    free(text);
-    const NNWeights w = {filters, bias, skip, l2, l2_skip, l2_bias, l3, l3_bias, l4};
-    if (!model_take(model, size, &w, taken)) {
-        return false;
+    const NNWeights w = {found[0], found[1], found[2], found[3], found[4],
+                         found[5], found[6], found[7], found[8]};
+    const bool ok     = model_take(model, size, &w, taken);
+    netfile_free(held, count);
+    if (ok) {
+        printf("starting %dx%d from %s\n", size, size, path);
     }
-    printf("starting %dx%d from %s\n", size, size, path);
-    return true;
+    return ok;
 }
 
 typedef struct NTQuantised {
@@ -1384,70 +1374,21 @@ static NNWeights weights_for(const NTQuantised *q, int size, const i16 *filters)
                        q->l4 + size * NN_BUCKETS * NN_L3};
 }
 
-/* No length is written: the engine checks the one the values give. */
-static bool write_array(FILE *out, const char *type, const char *name, const void *values,
-                        u64 count, bool wide) {
-    fprintf(out, "static const %s %s[] = {\n", type, name);
-    for (u64 i = 0; i < count; i++) {
-        const long x = wide ? (long)((const i32 *)values)[i] : (long)((const i16 *)values)[i];
-        fprintf(out, "%s%ld,%s", i % 24 == 0 ? "    " : "", x,
-                i % 24 == 23 || i + 1 == count ? "\n" : "");
-    }
-    fprintf(out, "};\n\n");
-    return !ferror(out);
-}
-
-/* `dir`/net<size>.h for each size fitted: its cells of the filters and its own head. A size the
+/* `dir`/net<size>.bin for each size fitted: its cells of the filters and its own head. A size the
  * games did not have keeps whatever network it has, since it has only the weights it started
  * with. */
-static bool write_headers(const char *dir, const NTQuantised *q, int sizes) {
+static bool write_networks(const char *dir, const NTQuantised *q, int sizes) {
     static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS];
     for (int size = MIN_SIZE; size <= MAX_SIZE; size++) {
         if (!(sizes >> size & 1)) {
             continue;
         }
         char path[1024];
-        snprintf(path, sizeof(path), "%s/net%d.h", dir, size);
-        FILE *out = fopen(path, "wb");
-        if (!out) {
-            printf("cannot write %s\n", path);
-            return false;
-        }
+        snprintf(path, sizeof(path), "%s/net%d.bin", dir, size);
         local_filters(q, size, filters);
         const NNWeights w = weights_for(q, size, filters);
-        fprintf(out,
-                "/* net%d.h - the %dx%d network. Written by `yapper nntrain`: docs/DATA.md says "
-                "how. */\n",
-                size, size, size);
-        fprintf(out,
-                "// clang-format off\n#ifndef NET%d_H\n#define NET%d_H\n\n#include \"nn.h\"\n\n",
-                size, size);
-        const struct {
-            const char *type, *name;
-            const void *values;
-            u64 count;
-            bool wide;
-        } arrays[] = {
-            {"i16", "Filters", w.filters, (u64)size * size * NN_INPUTS * NN_FILTERS, false},
-            {"i16", "Bias", w.bias, NN_FILTERS, false},
-            {"i32", "Skip", w.skip, NN_BUCKETS * 4, true},
-            {"i16", "L2", w.l2, NN_BUCKETS * NN_L2 * NN_POOLS, false},
-            {"i16", "L2Skip", w.l2_skip, NN_BUCKETS * NN_L2 * 3, false},
-            {"i32", "L2Bias", w.l2_bias, NN_BUCKETS * NN_L2, true},
-            {"i16", "L3", w.l3, NN_BUCKETS * NN_L3 * NN_L2, false},
-            {"i32", "L3Bias", w.l3_bias, NN_BUCKETS * NN_L3, true},
-            {"i16", "L4", w.l4, NN_BUCKETS * NN_L3, false},
-        };
-        bool ok = true;
-        for (size_t a = 0; a < sizeof(arrays) / sizeof(arrays[0]); a++) {
-            char name[32];
-            snprintf(name, sizeof(name), "Net%d%s", size, arrays[a].name);
-            ok = ok && write_array(out, arrays[a].type, name, arrays[a].values, arrays[a].count,
-                                   arrays[a].wide);
-        }
-        fprintf(out, "#endif\n");
-        if (fclose(out) != 0 || !ok) {
-            printf("cannot write %s\n", path);
+        NetArray arrays[NET_ARRAYS];
+        if (!netfile_write(path, arrays, net_arrays(&w, size, arrays))) {
             return false;
         }
         printf("wrote %s\n", path);
@@ -2211,7 +2152,7 @@ static int fit_network(const char *out, int keep, const double *lambda, int epoc
     Status.scored = true;
     status_phase("checking the engine");
     quantise_model(&model, &q);
-    if (!write_headers(out, &q, sizes) || !check_engine(&model, &loader, &q, sizes)) {
+    if (!write_networks(out, &q, sizes) || !check_engine(&model, &loader, &q, sizes)) {
         return 1;
     }
     return 0;
