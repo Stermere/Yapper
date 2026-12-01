@@ -7634,6 +7634,49 @@ old build's on the old header. `policyfit` wrote the same table as the old build
 A clone with LFS built and benched the same. A clone without it stopped at the first network with
 `git lfs pull` in the message.
 
+## E173: move-count pruning past depth 9, counted and not played
+
+Move-count pruning stops a node after `(13 + 3d^2) / 4` moves up to `LmpDepth`, 9, so nothing
+deeper prunes by count, and the formula has little room past it: 78 moves at depth 10 and 94 at
+11, more than a 6x6 list of about 86 holds. Every tune moved it deeper and flatter, `LmpDepth` 6 to 8 and slope 6 to 4 in E66,
+8 to 9 and 4 to 3 in E72, all at 2+0.02 or 8+0.08, where depth 10 is only the top few plies of the
+tree. The idea was to keep pruning past depth 9 at depth 9's count, and to play it at 30+0.3.
+
+A counting copy of HEAD (`external/build/ltc1129/probe`, bench 880,653, the same tree) recorded, at
+every node deeper than 9 that is not PV, the root or under a road threat, the point where depth 9's
+count would have stopped it: whether a later move still cut, and the nodes the moves after that
+point took. As a check on where width costs, it recorded the same after the 2nd to the 32nd move.
+E108's 110 positions from Yapper's own games, counted from the outermost such node only:
+
+| Searched to | Nodes | Past depth 9's count | Past the 32nd move | 16th | 8th | 4th | 2nd |
+|---|---|---|---|---|---|---|---|
+| depth 16 | 158M | 0.6% | 2.7% | 6.4% | 11.3% | 17.9% | 29.6% |
+| depth 18 | 365M | 0.9% | 4.0% | 9.6% | 17.1% | 27.1% | 42.6% |
+
+A move past depth 9's count cut at 0.00% to 0.14% of the nodes that reached it, at every depth from
+10 to 17. Those moves are reduced by five to seven plies, so the 30 to 37 of them a node still
+searches take 0.2% to 1.8% of its own nodes. Pruning them would save under 1% of a deep search,
+which no SPRT can see, so it was not played. Width at deep nodes does cost, and more the deeper the
+search, but in moves 3 to 32, where the reductions decide, not in the tail a count could cut.
+
+## E174: a ply off every node with no table move, inconclusive at +5.8 on the long clock
+
+Every node type but the root, from `IirDepth` (4), is searched a ply shallower when it has no table
+move. On 2026-11-26 the same rule on master took 0.64 to 0.72 of the nodes to a depth, with the
+saving growing with depth (0.72 at depth 11, 0.61 at 18). At 400,000 nodes it read -9.6 +/- 24.5,
+and the cut and PV form -5.2 +/- 24.0: level. A saving that grows with depth is what passed at
+30+0.3 in E109 and E112, so this was played there. An earlier run on master stopped at 66 games
+for no recorded reason, which is no result. Bench 693,496 on HEAD; the tune build benches the same,
+and selftest passed 1,057,232,816 checks.
+
+On HEAD (bench 880,653), against it, 30+0.3, [0, 10], 6s_4ply, Hash 128 each, seven at once:
+3,000 games, +667 -617 =1716, **+5.8 +/- 7.3**, pairs [39, 329, 725, 357, 50], LLR +0.57,
+inconclusive at the cap, 8.5 hours. Not kept on this test. The clock adds to it: HEAD's clock fell
+under 1.25% of its base in 46 games, every one a loss, and E174's in 21, every one a loss, so 25 of
+E174's 50 more wins came from games where a clock ran out. Without those games it reads about +3.
+Whether IIR keeps the clock from collapsing in lost positions or those games were lost anyway, the
+log cannot say.
+
 ## Mistakes worth not repeating
 
 - **At fixed nodes a match plays each opening once.** Both builds repeat themselves, so a pair

@@ -126,6 +126,12 @@ Read [docs/TESTING.md](docs/TESTING.md). Record every result in
   Do not commit an Elo claim without one, and do not argue a patch is good because it seems
   obviously good. Roughly half of obviously better patches in chess measure neutral or
   worse.
+- **LTC decides, and an SPRT plays to a verdict.** The rungs are VSTC 2+0.02 (smoke only), STC
+  8+0.08 (a screen for changes that cost no speed and leave depth alone), LTC 30+0.3 and VLTC
+  120+1.2. Bounds `[0, 5]` for a gain, `[-5, 0]` for non-regression. No game cap: INCONCLUSIVE
+  at a cap is unfinished, not a result. Queue SPRTs with `tools/matchq.py`, which pauses and
+  resumes them without losing a game. A stopped test is carried on, never read and never restarted
+  on a new seed.
 - **One change per test.** Two at once tells you nothing about either.
 - **SPSA proposes, the SPRT decides.** `tools/tune.py` prints a candidate; it changes a default
   in `src/tune.h` only after passing an SPRT against the values it started from.
@@ -165,9 +171,10 @@ pass.
 | `tests/books/` | opening books, built by `tools/mkbook.py` |
 | `tools/takref.py` | the rules, written to be obviously right rather than fast |
 | `tools/perftdiff.py` | fuzz the engine against takref, seal suites |
-| `tools/match.py` | TEI match runner, referee and pentanomial SPRT |
+| `tools/match.py` | TEI match runner, referee and pentanomial SPRT; saves after every pair, `--resume` carries on |
+| `tools/matchq.py` | the match queue: one at a time by priority, paused and resumed, giving way to any other job; `run` is its runner |
 | `tools/tune.py` | SPSA over `src/tune.h` by self-play of a `TUNE=on` build; prints a candidate for an SPRT |
-| `tools/progress.py` | every long run live, with ETAs: the status files of matches, tunes, fits and datagen, `external/games/queue.txt`, fresh logs |
+| `tools/progress.py` | every long run live, with ETAs: the match queue with its controls, the status files of matches, tunes, fits and datagen, `external/games/queue.txt`, fresh logs |
 | `tools/ptnlink.py` | a ptn.ninja link for a game |
 | `tools/play.py` | play the engine in a terminal |
 | `tools/playtakbot.py` | the engine plays on playtak.com: seeks, plays, seeks again; unrated unless `--rated` |

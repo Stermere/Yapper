@@ -8,7 +8,7 @@
 | **bench** | Did the search change, and how fast is it? | Every build |
 | **speed** | Are we still ahead of the baselines? | Any change to the hot path |
 | **datacheck** | Is training data right, and repeatable? | Any change to datagen |
-| **SPRT** | Does this actually gain Elo? | Every behavioural change |
+| **SPRT** | Does this actually gain Elo? | Every behavioural change, at LTC, to a verdict |
 | **SPSA** | Where might the tunables be better? | Before an SPRT, never instead of one |
 
 ## Three independent opinions on the rules
@@ -123,36 +123,99 @@ nearly all of them, and report an empty loop as a record.
 ```sh
 cp yapper.exe external/baselines/base.exe     # before making the change
 make
-python tools/match.py --base external/baselines/base.exe --sprt --book tests/books/6s_4ply.txt
+python tools/matchq.py add --label "what changed" -- \
+    --base external/baselines/base.exe --sprt --tc ltc --book tests/books/6s_4ply.txt
+python tools/matchq.py run                    # in a terminal of its own, left going
 ```
 
-The default is 10+0.1 on 6x6 with 2 komi, where the strongest engines are compared. Each
-opening is played twice with colours reversed, and the pair is the unit of evidence: the
-pentanomial model reads pairs, which cancels the book's bias and needs far fewer games than
-counting wins. The test is a GSPRT with bounds `[elo0, elo1]` and error rates `alpha`,
-`beta`, default `[0, 5]` and 0.05 each.
+Matches are on 6x6 with 2 komi, where the strongest engines are compared. Each opening is
+played twice with colours reversed, and the pair is the unit of evidence: the pentanomial model
+reads pairs, which cancels the book's bias and needs far fewer games than counting wins. The
+test is a GSPRT with bounds `[elo0, elo1]` and error rates `alpha`, `beta`, default `[0, 5]` and
+0.05 each. One change per test.
+
+### Time controls
+
+Four rungs, each about four times the last. `--tc` takes their names, in `tools/match.py` and
+`tools/tune.py`, and each side then gets the rung's table unless its options name one.
+
+| Rung | Clock | Hash | What it is for |
+|---|---|---|---|
+| VSTC | 2+0.02 | 64 | Smoke only: a short match before a long one, for crashes, illegal moves and forfeits. It decides nothing and tunes nothing. Too short for 8x8, where engines flag: smoke there at STC |
+| STC | 8+0.08 | 64 | A screen before LTC, for a change that costs no speed and leaves the search's depth alone, such as a refit of the same shape. A fail here stands |
+| LTC | 30+0.3 | 128 | What decides. Every behavioural change kept has passed here. One that costs speed, or touches pruning, reductions, extensions or the clock, starts here |
+| VLTC | 120+1.2 | 256 | Scaling. A clock change and an SPSA result confirm here once they pass at LTC, as a non-regression test. Rival gauntlets read here as well as at STC |
+
+STC is biased against exactly the changes most likely to pay. It prices each percent of speed
+and each ply higher than a longer search does, so a change that trades speed for judgement, or
+pays deeper in the tree, can be level there and gain at length. ProbCut died twice at 8+0.08,
+E75 and E78, and passed at 30+0.3, E112. E128's input buckets and E156's line products won at
+equal nodes and read level at 8+0.08, E156 stopped at 862 games, and neither was played longer.
+syntaks led E102 by 50 at 8+0.08 and by 223 at 60+1.
+
+A match at fixed nodes or depth measures judgement at equal effort and nothing about speed. It
+is a diagnostic, never a decision.
+
+### Playing to a verdict
+
+An SPRT ends at a bound and nowhere else. `tools/match.py` has no cap under `--sprt` unless
+`--games` sets one, and a capped test that stops short of a bound is unfinished, not a result:
+`matchq.py uncap <id>`, or `match.py --resume --games 0`, carries it on. Until 2026-11-30 SPRTs
+stopped at 2000 to 4000 games and read INCONCLUSIVE: E105 at +5.4, E108 at +6.9, E117 at +5.6,
+E159 at +6.5 and E174 at +5.8 were left there, which is just where a real gain of 5 sits.
+
+How long one takes on average, with the truth on a bound: about **10,500 games for `[0, 5]`**
+and 2,600 for `[0, 10]`. A pair's score varies by 0.050 at 8+0.08 and 0.043 at 30+0.3, so the
+rungs need about as many games as each other. Between the bounds a test takes up to half as long
+again, and far outside them much less. At LTC this machine plays about 350 games an hour, so a
+`[0, 5]` test there is a day or more. That is what the queue is for.
+
+Stopping is pausing. The match saves itself after every pair, so a pause, Ctrl+C, a kill or a
+reboot loses only the pairs being played, and `--resume` carries on. A paused test is not read,
+and it is never started again on a fresh seed: it is carried on. A resumed match must be the
+same match, binaries to the byte, so one rebuilt in between is refused; `matchq.py add` copies
+the binaries for that reason.
 
 Do not stop early because the number looks good, and do not read the Elo of a passed test as
 accurate: an SPRT measures which side of the bounds a change is on, and stopping at a bound
 biases the estimate upward.
 
-A change that is meant to be neutral, such as a new hash, is a non-regression test: say what it
-must not lose, with `--elo0 -20 --elo1 5`. At 2+0.02 that takes minutes, where tighter bounds
-take hours, because pairs in Tak are polarised. A failed test stands. Do not rerun it to get a
-pass; change the design, or drop it.
+### Bounds
 
-Run nothing else during a match, and keep `--concurrency` below the core count: a starved
-engine flags, and the result is noise that looks like data. Stay at or above 2+0.02 on 8x8.
+- A gain: `[0, 5]`. Not `[0, 10]`: a change worth 5 passes that only half the time.
+- A change meant to be neutral, such as a new hash or a removal: non-regression,
+  `--elo0 -5 --elo1 0`, at the rung that would decide the change. Not `[-20, 5]`, which passes a
+  change that loses 7 half the time.
+- A removal is harmful only when a gain test of the removal passes.
+
+A failed test stands. Do not rerun it to get a pass; change the design, or drop it.
+
+### The queue
+
+`tools/matchq.py` plays queued matches one at a time, highest priority first, and keeps every
+game. A job waiting with higher priority stops the one playing once its pairs in flight end. A
+job paused, removed, or caught by a taken machine stops at once, and carries on later from its
+last pair. The machine is taken while anything else runs that needs it or that a match beside
+it would spoil: another `tools/match.py`, a tune, datagen, perftdiff, a speed race, racetrack,
+or a fit or selftest. It counts as free again after three minutes clear, so a chain of runs keeps
+it between steps. `external/games/matchq/yield.txt` adds to that list. A light job, limited by
+nodes or depth on half the processors or fewer, plays on through its `user` lines, since load
+cannot change its result. `tools/progress.py --serve` shows the queue with the same controls.
+
+Run nothing beside a match that the runner cannot see, such as a timing job or a build. Keep
+`--concurrency` below the core count: a starved engine flags, and the result is noise that looks
+like data.
 
 The harness was tested on cases with known answers. Results are in EXPERIMENTS.md, E1 to E3.
 
 ### Using racetrack instead
 
-`racetrack` has the same GSPRT. Only plain matches have been run through it so far:
+`racetrack` has the same GSPRT, but it cannot be paused or carried on, and the queue does not
+run it. Only plain matches have been run through it so far:
 
 ```sh
 external/engines/racetrack.exe --engine path=external/baselines/base.exe --engine path=yapper.exe \
-    --all-engines tc=10+0.1 --komi 2 -s 6 -b tests/books/6s_4ply.txt \
+    --all-engines tc=30+0.3 --komi 2 -s 6 -b tests/books/6s_4ply.txt \
     --format sprt --sprt elo0=0 elo1=5 alpha=0.05 beta=0.05
 ```
 
@@ -164,10 +227,14 @@ repetition rule, so that is a tournament convention rather than a rule of the ga
 ```sh
 make TUNE=on EXE=yapper-tune
 python tools/tune.py --list
-python tools/tune.py --name lmr --params LmrBase,LmrDivisor --pairs 20000 --tc 2+0.02 \
-    --book tests/books/6s_4ply.txt
+python tools/tune.py --name lmr --params LmrBase,LmrDivisor --pairs 3000 --r-end 0.01 \
+    --tc ltc --book tests/books/6s_4ply.txt
 python tools/tune.py --name lmr --report
 ```
+
+Tune at the rung that decides, LTC, and never at VSTC: what a search wants at a few plies is not
+what it wants at fifteen, and the clock's tunables least of all. 3000 pairs at LTC take about 17
+hours on every core.
 
 Every number the search plays by is in `src/tune.h`, one line each with its default and range.
 A normal build folds them as constants; `make TUNE=on` makes each a TEI spin option, so one
@@ -181,10 +248,11 @@ finish and exits; Ctrl+C, a closed window or a reboot lose only those pairs. Kee
 sleeping: a game asleep mid-move loses on time.
 
 SPSA does not measure. It walks wherever its noise leads and reports where it ended, so what it
-prints is a candidate. `--report` gives the SPRT that decides it: the tune build against itself,
-with the candidate's values on one side. Pass that, confirm it at another time control, and only
-then change the defaults in `src/tune.h`. Travel goes as `--r-end` times `--pairs`, so a short
-run at the default 0.002 barely moves and looks like a confirmation of the defaults.
+prints is a candidate. `--report` gives the two tests that decide it, ready for the queue: the
+tune build against itself with the candidate's values on one side, `[0, 5]` at the rung it tuned
+at, then non-regression one rung up. Pass both, and only then change the defaults in
+`src/tune.h`. Travel goes as `--r-end` times `--pairs`, so a short run at the default 0.002
+barely moves and looks like a confirmation of the defaults.
 
 A run at `--nodes` never sees the `Time` tunables, and one at a clock tunes for that clock: keep
 them out of a run whose conditions cannot reach them, with `--params` or `--exclude`.

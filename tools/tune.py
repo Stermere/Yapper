@@ -4,7 +4,7 @@ tune.py - SPSA over the tunables in src/tune.h, by self-play of a `make TUNE=on`
     make TUNE=on EXE=yapper-tune
     python tools/tune.py --list
     python tools/tune.py --name lmr --params LmrBase,LmrDivisor,LmrMoves \
-        --pairs 20000 --tc 2+0.02 --book tests/books/6s_4ply.txt
+        --pairs 3000 --r-end 0.01 --tc ltc --book tests/books/6s_4ply.txt
     python tools/tune.py --name lmr --pause     # from another terminal
     python tools/tune.py --name lmr --resume
     python tools/tune.py --name lmr --report
@@ -25,9 +25,13 @@ they are not: scale r_end up as the run gets shorter.
 
 **What comes out is a candidate, not a result.** Nothing in SPSA tests a null hypothesis: it
 walks wherever its noise leads and reports the end with a straight face. Before any default in
-src/tune.h changes, the candidate must pass tools/match.py's SPRT against the values it started
-from, and should be confirmed at a time control the run did not tune at. --report prints that
-command. Record both in docs/EXPERIMENTS.md.
+src/tune.h changes, the candidate must pass an SPRT against the values it started from, at the
+time control it was tuned at, and a non-regression test one rung up (docs/TESTING.md). --report
+prints both, for tools/matchq.py. Record both in docs/EXPERIMENTS.md.
+
+Tune at the rung that decides, LTC, as docs/TESTING.md says, never at VSTC: what a search
+wants at 2+0.02 is not what it wants at 30+0.3, and the clock's tunables least of all. --tc takes
+the rung's name, and the run then gets the rung's Hash unless --hash names one.
 
 State goes to external/tune/<name>.json after every pair, so a run survives being stopped, and
 every pair's values to <name>.csv beside it. Progress goes to external/games/live, which
@@ -397,15 +401,29 @@ class Run:
         hashes = (f",Hash={self.hash_mb} --base-options Hash={self.hash_mb}" if self.hash_mb
                   else "")
         book = f" --book {self.book}" if self.book else ""
-        print("\nThe candidate, against the values it started from, by the same binary:")
-        print(f"  python tools/match.py --dev {self.engine} --base {self.engine} "
-              f"--dev-options {options}{hashes} --sprt --size {self.size} "
-              f"--halfkomi {self.halfkomi} {clock}{book} --ptn external/games/tune/{self.name}.ptn")
-        print("\nIf it passes, these are its lines in src/tune.h:")
+        common = (f"--dev {self.engine} --base {self.engine} --dev-options {options}{hashes} "
+                  f"--sprt --size {self.size} --halfkomi {self.halfkomi}{book}")
+        print("\nThe candidate, against the values it started from, by the same binary, played to "
+              "a verdict:")
+        print(f"  python tools/matchq.py add --label \"{self.name} candidate\" -- {common} {clock} "
+              f"--ptn external/games/tune/{self.name}.ptn")
+        rungs = list(match.LADDER)
+        rung = next((name for name, (clock_text, _) in match.LADDER.items()
+                     if self.tc.lower() in (name, clock_text)), None)
+        up = (rungs[rungs.index(rung) + 1]
+              if rung in rungs[:-1] and not (self.nodes or self.soft_nodes) else None)
+        if up:
+            print("\nIf it passes, one rung up, where it must not lose (no Hash: the rung's):")
+            plain = (f"--dev {self.engine} --base {self.engine} --dev-options {options} --sprt "
+                     f"--size {self.size} --halfkomi {self.halfkomi}{book}")
+            print(f"  python tools/matchq.py add --label \"{self.name} candidate at {up}\" -- "
+                  f"{plain} --tc {up} --elo0 -5 --elo1 0 "
+                  f"--ptn external/games/tune/{self.name}-{up}.ptn")
+        print("\nIf both pass, these are its lines in src/tune.h:")
         for p in changed:
             print(f"  X({p.name}, {rounded(p.value)}, {p.lo}, {p.hi})")
-        print("\nThis is a candidate, not a result. SPRT it, confirm it at another time control, "
-              "and record both in docs/EXPERIMENTS.md before any default changes.")
+        print("\nThis is a candidate, not a result. SPRT it, confirm it one rung up, and record "
+              "both in docs/EXPERIMENTS.md before any default changes.")
 
 
 def parse_c_end(text: str | None) -> tuple[float | None, dict[str, float]]:
@@ -498,7 +516,9 @@ def main() -> int:
     parser.add_argument("--exclude", default="", help="comma-separated names to leave alone")
     parser.add_argument("--pairs", type=int, default=20000, help="iterations, one pair each")
     parser.add_argument("--batch", type=int, default=1, help="pairs a worker plays per draw")
-    parser.add_argument("--tc", default="2+0.02", help="base+increment, seconds")
+    parser.add_argument("--tc", default="ltc",
+                        help="base+increment in seconds, or a rung: vstc, stc, ltc (the default), "
+                             "vltc")
     parser.add_argument("--nodes", type=int, default=0,
                         help="a fixed nodes limit a move instead of the clock, which the Time "
                              "tunables never see")
@@ -508,7 +528,9 @@ def main() -> int:
     parser.add_argument("--size", type=int, default=6)
     parser.add_argument("--halfkomi", type=int, default=4)
     parser.add_argument("--book", help="one opening per line, as PTN moves")
-    parser.add_argument("--hash", type=int, default=0, help="megabytes; default the engine's")
+    parser.add_argument("--hash", type=int, default=0,
+                        help="megabytes; default the rung's, or for a clock in seconds the "
+                             "engine's")
     parser.add_argument("--concurrency", type=int,
                         help="default half the cores; given with --resume, it replaces the run's")
     parser.add_argument("--seed", type=int, default=0, help="0 picks one and records it")
@@ -588,7 +610,7 @@ def main() -> int:
         run.tc, run.nodes, run.soft_nodes = args.tc, args.nodes, args.softnodes
         run.size, run.halfkomi = args.size, args.halfkomi
         run.book = args.book
-        run.hash_mb = args.hash
+        run.hash_mb = args.hash or (0 if args.nodes or args.softnodes else match.rung_hash(args.tc))
         run.concurrency = max(1, args.concurrency or (os.cpu_count() or 2) // 2)
         run.seed = args.seed or random.randrange(1, 2 ** 31)
         run.rng = random.Random(run.seed)

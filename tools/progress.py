@@ -8,13 +8,17 @@ when the queue should end.
 
 What it reads, all under external/games/:
 
+- matchq/, tools/matchq.py's queue of matches: each job in the order it will play, where it
+  stands, and what its runner is doing. The page has the queue's controls: priority up and down,
+  pause and resume, a capped SPRT carried on to a verdict, off the queue; and the whole queue
+  paused. Only the page itself can use them, not another site open in the same browser.
 - live/*.json, which tools/match.py writes after every pair, however it was started. Whether its
   process still runs tells a match that is playing from one that was killed: the process that
-  wrote it, since Windows gives a dead one's number out again within seconds. tools/tune.py writes
-  one too, with the parameters that have moved furthest; one that stopped short of its end is
-  paused, since --resume carries it on, and stays listed however long it waits. `yapper nntrain`
-  writes one for every fit run from the repository's root, and tools/datagen.py one a run, which
-  is paused in the same way when it stopped short.
+  wrote it, since Windows gives a dead one's number out again within seconds. A match or a
+  tools/tune.py run that stopped short of its end is paused, since --resume carries it on, and
+  stays listed however long it waits; tune.py's shows the parameters that have moved furthest.
+  `yapper nntrain` writes one for every fit run from the repository's root, and tools/datagen.py
+  one a run, which is paused in the same way when it stopped short.
 - queue.txt, if there is one: the runs planned, in the order they play, so it can say when each
   should start and end. One run a line, then a label:
 
@@ -33,8 +37,9 @@ What it reads, all under external/games/:
 
 A run is stalled when it has been quiet for ten games' time and at least three minutes, as when
 racetrack hangs between two idle engines. An SPRT is expected to end where its LLR is heading at
-the rate it plays; one not yet started gets the median length of the finished SPRTs beside it, and
-the rate of the last run of its kind and length. "At the latest" plays every SPRT to its cap.
+the rate it plays; one not yet started gets the median length of the finished SPRTs beside it, or
+failing that the average length of a test of its bounds, and the rate of the last run of its time
+control. "At the latest" plays every SPRT to its cap, and an SPRT without one has no latest.
 Finished runs outside the queue stay listed for a day.
 
 Stdlib only.
@@ -43,7 +48,6 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
-import ctypes
 import datetime
 import http.server
 import json
@@ -55,6 +59,10 @@ import statistics
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import matchq
+from match import alive, score_of_elo
 
 ROOT = Path(__file__).resolve().parent.parent
 GAMES = ROOT / "external" / "games"
@@ -76,7 +84,8 @@ STALL_FLOOR = 180.0
 EARLY_GAMES = 200  # before this, an SPRT's LLR says little about where it is heading
 DISCOVER = 600.0
 RECENT = 86400.0
-SPRT_CAP = 2000  # match.py's default under SPRT, for a printout found without a queue line
+# A pair's variance of score in self-play: 0.050 at 8+0.08 (E162's pairs), 0.043 at 30+0.3 (E174's).
+PAIR_VARIANCE = 0.046
 FIT_QUIET = 600.0  # a fit scoring millions of held-out positions writes nothing for a while
 FIT_TAIL = 30.0  # the least a fit takes after its last step: scoring, writing, checking
 ENDED = ("done", "stopped", "paused")
@@ -186,7 +195,9 @@ def read_status(path: Path) -> dict | None:
                "tc": s.get("tc"), "ptn": s.get("ptn"), "start": s["started"],
                "touched": s["updated"], "games": s["games"], "w": s["w"], "l": s["l"],
                "d": s["d"], "pairs": s["pairs"], "elo": s["elo"], "err": s["err"],
-               "verdict": s.get("verdict"), "finished": bool(s.get("finished"))}
+               "verdict": s.get("verdict"), "finished": bool(s.get("finished")),
+               "active": s.get("active"), "rung": s.get("rung"), "sprt": s.get("sprt"),
+               "resumable": bool(s.get("resume")) and not s.get("finished")}
     except (OSError, ValueError, KeyError, TypeError):
         return hit[1] if hit else None  # caught mid-write: the last good read stands
     if s.get("llr") is not None:
@@ -198,46 +209,6 @@ def read_status(path: Path) -> dict | None:
     run["dir"] = folder(Path(run["ptn"]).parent) if run["ptn"] else ""
     _statuses[path] = (key, run)
     return run
-
-
-class _FileTime(ctypes.Structure):
-    _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
-
-
-def alive(pid: int | None, touched: float | None = None) -> bool:
-    """Whether the process that wrote a status still runs. Windows hands a dead process's number
-    to new ones within seconds, so with `touched`, the status's last update, a process created
-    after it is another one: the run's own was there to write it. Without the check, a killed run
-    showed as stalled whenever something short-lived took its number."""
-    if not pid:
-        return False
-    if os.name != "nt":
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        return True
-    # Never os.kill on Windows: there it terminates the process whatever the signal.
-    kernel = ctypes.WinDLL("kernel32")
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    kernel.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
-    kernel.GetProcessTimes.argtypes = (ctypes.c_void_p,) + (ctypes.POINTER(_FileTime),) * 4
-    kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
-    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return False
-    code = ctypes.c_ulong()
-    times = [_FileTime() for _ in range(4)]
-    ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259  # STILL_ACTIVE
-    if ok and touched is not None:
-        ok = kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times))
-        # 100 ns since 1601 to seconds since 1970; a twentieth of a second for rounding.
-        created = ((times[0].high << 32) | times[0].low) / 1e7 - 11644473600.0
-        ok = bool(ok) and created <= touched + 0.05
-    kernel.CloseHandle(handle)
-    return bool(ok)
 
 
 def load_queue(path: Path) -> tuple[str, list[dict]]:
@@ -256,7 +227,8 @@ def load_queue(path: Path) -> tuple[str, list[dict]]:
 
 
 def own_rate(run: dict) -> float | None:
-    span = run["touched"] - run["start"]
+    # The time it has played: a match carried on after a pause starts its clock where it left off.
+    span = run.get("active") or (run["touched"] - run["start"])
     return run["games"] / span if run.get("games") and span > 0 else None
 
 
@@ -309,17 +281,56 @@ def median_sprt(directory: str, statuses: list[dict]) -> float | None:
     return statistics.median(lengths.values()) if lengths else None
 
 
-def expected_left(run: dict, statuses: list[dict]) -> float:
-    games, left = run.get("games", 0), run["cap"] - run.get("games", 0)
+def sprt_length(bounds: list[float], upper: float | None) -> float:
+    """The games an SPRT takes on average when the truth sits on one of its bounds. Between them
+    it takes up to half as long again; far outside, much less."""
+    gap = score_of_elo(bounds[1]) - score_of_elo(bounds[0])
+    return 4.0 * (upper or math.log(19.0)) * PAIR_VARIANCE / (gap * gap)
+
+
+def expected_left(run: dict, statuses: list[dict]) -> float | None:
+    """Games still to play, or None when nothing says."""
+    games = run.get("games", 0)
+    left = run["cap"] - games if run.get("cap") else math.inf
     if run["kind"] != "sprt":
-        return left
+        return left if run.get("cap") else None
     llr = run.get("llr")
     if llr and games >= EARLY_GAMES:
         drift = llr / games
         need = (run["upper"] - llr) / drift if drift > 0 else (llr - run["lower"]) / -drift
         return min(left, max(0.0, need))
-    median = median_sprt(run["dir"], statuses)
-    return min(left, max(0.0, median - games)) if median else left
+    # A queued job's folder holds every kind of test, so their median says nothing here.
+    median = (median_sprt(run["dir"], statuses)
+              if run.get("dir") and "job" not in run else None)
+    if median:
+        return min(left, max(0.0, median - games))
+    if run.get("sprt"):
+        return min(left, max(0.0, sprt_length(run["sprt"], run.get("upper")) - games))
+    return left if run.get("cap") else None
+
+
+def queue_runs(statuses: dict[Path, dict], used: set, now: float) -> list[dict]:
+    """tools/matchq.py's jobs in the order they will play, each with its match's status."""
+    by_path = {folder(p): p for p in statuses}
+    runs = []
+    for job in matchq.order(matchq.load()["jobs"]):
+        run = {"kind": "sprt" if job["sprt"] else "games", "cap": job["cap"], "planned": True,
+               "sprt": job["sprt"], "tc": job["tc"]}
+        found = by_path.get(folder(ROOT / job["status"]))
+        if found:
+            used.add(found)
+            run.update(statuses[found])
+        run["label"] = job["label"]
+        run["job"] = {k: job.get(k) for k in ("id", "priority", "hold", "state", "note", "rung",
+                                              "tc", "verdict", "light")}
+        if job["state"] == "running":
+            run["status"] = settle(run, False, now) if "source" in run else "running"
+        elif job["state"] in ("done", "error"):
+            run["status"] = job["state"]
+        else:
+            run["status"] = "held" if job.get("hold") else "queued"
+        runs.append(run)
+    return runs
 
 
 def build(queue: Path) -> dict:
@@ -342,6 +353,7 @@ def build(queue: Path) -> dict:
         plan.append(run)
     for i, run in enumerate(plan):
         run["status"] = settle(run, any("source" in r for r in plan[i + 1:]), now)
+    jobs = queue_runs(statuses, used, now)
 
     others = []
     for p, s in statuses.items():
@@ -361,8 +373,7 @@ def build(queue: Path) -> dict:
         info = read_log(p)
         if info and info["games"]:
             run = dict(info, label=p.stem, planned=False, dir=folder(p.parent),
-                       kind="sprt" if "llr" in info else "games",
-                       cap=SPRT_CAP if "llr" in info else None)
+                       kind="sprt" if "llr" in info else "games", cap=None)
             run["status"] = settle(run, False, now)
             others.append(run)
 
@@ -404,21 +415,55 @@ def build(queue: Path) -> dict:
                 run["eta"] = run["worst"] = now + left
             continue
         run["rate"] = own_rate(run)
-        if run["status"] in LIVELY and run["rate"] and run["cap"]:
-            run["eta"] = now + expected_left(run, all_statuses) / run["rate"]
-            run["worst"] = now + (run["cap"] - run["games"]) / run["rate"]
+        if run["status"] in LIVELY and run["rate"] and \
+                (left := expected_left(run, all_statuses)) is not None:
+            run["eta"] = now + left / run["rate"]
+            run["worst"] = now + (run["cap"] - run["games"]) / run["rate"] if run.get("cap") \
+                else None
     others.sort(key=lambda r: r["touched"])
 
-    runs = [{k: (None if isinstance(v, float) and not math.isfinite(v) else v)
-             for k, v in r.items()} for r in plan + others]
+    # The queue plays one job at a time, in its own order, at the pace each time control has
+    # played at lately.
+    by_tc: dict[str, float] = {}
+    for s in sorted(all_statuses, key=lambda s: s["touched"]):
+        if s.get("tc") and (r := own_rate(s)):
+            by_tc[s["tc"]] = r
+    q_cursor, q_known = now, True
+    for run in jobs:
+        run["rate"] = (own_rate(run) if "source" in run else None) or by_tc.get(run["tc"])
+        if run["status"] not in ("running", "stalled", "queued"):
+            continue
+        left = expected_left(run, all_statuses)
+        if not q_known or not run["rate"] or left is None:
+            q_known = False
+            continue
+        run["starts"] = q_cursor
+        run["eta"] = q_cursor + left / run["rate"]
+        run["worst"] = (q_cursor + (run["cap"] - run.get("games", 0)) / run["rate"]
+                        if run.get("cap") else None)
+        q_cursor = run["eta"]
+
+    def clean(r: dict) -> dict:
+        return {k: (None if isinstance(v, float) and not math.isfinite(v) else v)
+                for k, v in r.items()}
     pending = any(r["status"] not in ENDED for r in plan)
-    return {"now": now, "title": title, "runs": runs,
+    q = matchq.load()
+    return {"now": now, "title": title, "runs": [clean(r) for r in plan + others],
             "end": cursor if known and pending else None,
-            "latest": latest if known and pending else None}
+            "latest": latest if known and pending else None,
+            "queue": [clean(r) for r in jobs], "runner": matchq.read_runner(),
+            "queue_paused": bool(q.get("paused")),
+            "queue_end": q_cursor if q_known and any(r.get("eta") for r in jobs) else None}
 
 
 def clock(t: float | None) -> str:
-    return time.strftime("%H:%M", time.localtime(t)) if t else "?"
+    if not t:
+        return "?"
+    when = time.localtime(t)
+    if time.strftime("%Y%m%d", when) == time.strftime("%Y%m%d"):
+        return time.strftime("%H:%M", when)
+    # A queue of long-control tests ends days away, and a bare time would read as today.
+    return time.strftime("%a %H:%M" if abs(t - time.time()) < 6 * 86400 else "%b %d %H:%M", when)
 
 
 def duration(seconds: float) -> str:
@@ -482,20 +527,50 @@ def summary(model: dict) -> str:
                      f"from now, {clock(model['latest'])} at the latest")
     if busy:
         parts.append(f"{busy} other run{'s' if busy > 1 else ''} going")
+    queue = model.get("queue") or []
+    if queue:
+        waiting = sum(r["status"] in ("queued", *LIVELY) for r in queue)
+        text = f"match queue: {waiting} to play"
+        if model.get("queue_paused"):
+            text += ", paused"
+        elif waiting and not model.get("runner"):
+            text += ", no runner going"
+        if model.get("queue_end"):
+            text += f", ends ~{clock(model['queue_end'])}"
+        parts.append(text)
     return ". ".join(p[:1].upper() + p[1:] for p in parts) if parts else "Nothing running"
+
+
+def queue_line(run: dict, width: int) -> str:
+    """One job of the match queue, for the terminal."""
+    j = run["job"]
+    detail = []
+    if run.get("games"):
+        detail.append(f"{run['games']}" + (f"/{run['cap']}" if run.get("cap") else "") + " games")
+        detail.append(score(run, True))
+    if run.get("llr") is not None:
+        detail.append(f"LLR {run['llr']:+.2f}")
+    if run.get("eta"):
+        detail.append(f"starts ~{clock(run['starts'])}, ends ~{clock(run['eta'])}"
+                      if run["status"] == "queued" else f"ends ~{clock(run['eta'])}")
+    what = f"{j['rung'] or j['tc']}" + (f" [{run['sprt'][0]:g}, {run['sprt'][1]:g}]"
+                                        if run.get("sprt") else "")
+    tag = j.get("verdict") or run["status"]
+    return (f"  #{j['id']:<3} p{j['priority']:<2} {tag:<12} {run['label'][:width].ljust(width)}  "
+            f"{what:<16} {'  '.join(detail)}")
 
 
 def render_text(model: dict, colour: bool) -> str:
     def paint(code: str, s: str) -> str:
         return f"\x1b[{code}m{s}\x1b[0m" if colour else s
 
-    now, runs = model["now"], model["runs"]
+    now, runs, queue = model["now"], model["runs"], model.get("queue") or []
     out = [paint("1", model["title"] or "Runs") + "   " + time.strftime("%H:%M:%S"),
            summary(model), ""]
-    if not runs:
+    if not runs and not queue:
         return "\n".join(out)
     cols = shutil.get_terminal_size((110, 40)).columns
-    width = max(16, min(max(len(r["label"]) for r in runs), cols - 64))
+    width = max(16, min(max(len(r["label"]) for r in runs + queue), cols - 64))
     ended = sorted((r for r in runs if r["status"] in ENDED), key=lambda r: -r["touched"])
     for run in ended:
         label = run["label"][:width].ljust(width)
@@ -512,11 +587,13 @@ def render_text(model: dict, colour: bool) -> str:
         result = job_score(run) if run["kind"] in OWN_STATUS else score(run, True)
         out.append(f"  {label}  {tag} {count:>8}  {result:<30} "
                    f"{duration(run['touched'] - run['start']):>7}")
-    for run in (r for r in runs if r["status"] in LIVELY):
+    for run in (r for r in runs + queue if r["status"] in LIVELY):
         hue = "36" if run["status"] == "running" else "1;33"
         games, cap = run["games"], run["cap"]
+        where = f"  (queue #{run['job']['id']})" if run.get("job") else \
+            "" if run["planned"] else "  (not queued)"
         out += ["", f"  {paint('1', run['label'])}  {paint(hue, run['status'].upper())}"
-                + ("" if run["planned"] else paint("2", "  (not queued)"))]
+                + paint("2", where)]
         if run["kind"] == "fit":
             fraction, where = job_progress(run)
             out.append(f"    {paint(hue, bar(fraction))} {where}  {run['phase']}  "
@@ -545,7 +622,7 @@ def render_text(model: dict, colour: bool) -> str:
             out.append(paint("1;33", f"    no game for {duration(now - run['touched'])}: hung?"))
         elif run.get("eta"):
             line = f"    ends ~{clock(run['eta'])}, {duration(run['eta'] - now)} left"
-            if run["worst"] - run["eta"] > 60:
+            if run.get("worst") and run["worst"] - run["eta"] > 60:
                 line += f", {clock(run['worst'])} at the cap"
             out.append(line)
     queued = [r for r in runs if r["status"] == "queued"]
@@ -555,6 +632,13 @@ def render_text(model: dict, colour: bool) -> str:
         label = run["label"][:width].ljust(width)
         when = f"starts ~{clock(run['starts'])}, ends ~{clock(run['eta'])}" if run.get("eta") else ""
         out.append(paint("2", f"  {label}  queued       {when}"))
+    if queue or model.get("runner"):
+        runner = model.get("runner")
+        head = (f"runner {runner['pid']}: {runner['waiting']}" if runner
+                else "no runner: start one with `python tools/matchq.py run`")
+        out += ["", paint("1", "Match queue") + ("  paused" if model.get("queue_paused") else "")
+                + "  " + paint("2", head)]
+        out += [queue_line(run, width) for run in queue]
     return "\n".join(out)
 
 
@@ -615,19 +699,37 @@ h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(-
 .rng i { position:absolute; top:-2px; width:8px; height:8px; margin-left:-4px; border-radius:99px;
   background:var(--run); }
 .p.ch .rng i { background:var(--warn); }
+.held { color:var(--warn); } .error { color:var(--bad); }
+.q-held td, .q-done td:not(.ctl):not(.tag), .q-error td:not(.ctl):not(.tag) { color:var(--mute); }
+td.ctl { white-space:nowrap; text-align:right; }
+button { font:inherit; font-size:12px; line-height:1.2; padding:3px 8px; margin-left:4px;
+  border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink);
+  cursor:pointer; }
+button:hover { border-color:var(--mute); }
+#runner { flex:1 1 240px; }
 @media (max-width:560px) { .hide { display:none; } }
 </style></head>
 <body><main>
 <h1 id="title">Runs</h1>
 <div class="sub num"><span id="summary"></span> <span id="stale" hidden>· the server is not answering</span></div>
 <div id="live"></div>
+<h2 id="mh">Match queue</h2><div class="card" id="mcard">
+<div class="head"><span id="runner" class="extra"></span><span id="qctl"></span></div>
+<table id="mq"></table><div id="msg" class="extra" style="margin-top:6px"></div></div>
 <h2 id="qh">Queued</h2><div class="card"><table id="queued"></table></div>
 <h2 id="dh">Done</h2><div class="card"><table id="done"></table></div>
 </main>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const clock = t => t ? new Date(t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '?';
+// A day as well when it is not today: a queue of long tests ends days away.
+const clock = t => {
+  if (!t) return '?';
+  const d = new Date(t * 1000), now = new Date();
+  const hm = d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  if (d.toDateString() === now.toDateString()) return hm;
+  return d.toLocaleDateString([], Math.abs(d - now) < 6 * 864e5 ? {weekday: 'short'} : {month: 'short', day: 'numeric'}) + ' ' + hm;
+};
 const dur = s => { s = Math.max(0, Math.round(s)); if (s < 60) return s + 's';
   const m = Math.floor(s / 60); return m >= 60 ? Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm' : m + 'm'; };
 const sign = x => (x >= 0 ? '+' : '') + x;
@@ -675,13 +777,18 @@ function live(r, now) {
     const mark = r.eta && r.rate ? `<u style="left:${Math.min(100, 100 * (r.games + (r.eta - now) * r.rate) / r.cap)}%" title="expected end"></u>` : '';
     bar = `<div class="bar"><i style="width:${100 * r.games / r.cap}%"></i>${mark}</div>`;
     facts.push(`<span><b class="num">${r.games}</b> / ${r.cap} games</span>`);
+  } else if (r.eta && r.rate) {
+    // No cap: an SPRT plays to its verdict, so the bar is against where it is expected to end.
+    const total = Math.max(1, r.games + (r.eta - now) * r.rate);
+    bar = `<div class="bar"><i style="width:${100 * r.games / total}%"></i></div>`;
+    facts.push(`<span><b class="num">${r.games}</b> games of ~${Math.round(total)} expected</span>`);
   } else facts.push(`<span><b class="num">${r.games}</b> games</span>`);
   if (r.kind === 'datagen' && r.positions) lines = line(`<b>${r.positions.toLocaleString()}</b> positions`);
   if (r.rate) facts.push(`<span><b class="num">${Math.round(r.rate * 60)}</b>/min</span>`);
   facts.push(`<span>started <b>${clock(r.start)}</b></span>`);
   if (r.status === 'stalled') facts.push(`<span class="warn">no game for ${dur(now - r.touched)}: hung?</span>`);
   else if (r.eta) facts.push(`<span>ends ~<b>${clock(r.eta)}</b>, ${dur(r.eta - now)} left` +
-    (r.worst - r.eta > 60 ? `, ${clock(r.worst)} at the cap` : '') + '</span>');
+    (r.worst && r.worst - r.eta > 60 ? `, ${clock(r.worst)} at the cap` : '') + '</span>');
   let llr = '';
   if (r.llr !== undefined && r.llr !== null) {
     const at = x => 100 * (x - r.lower) / (r.upper - r.lower);
@@ -689,18 +796,52 @@ function live(r, now) {
       <div class="ends num"><span>${r.lower.toFixed(2)} fail</span><span>LLR <b>${sign(r.llr.toFixed(2))}</b></span><span>pass ${sign(r.upper.toFixed(2))}</span></div>`;
   }
   return `<div class="card ${r.status}"><div class="head"><b>${esc(r.label)}</b>
-    ${r.planned ? '' : '<span class="extra">not queued</span>'}
+    ${r.job ? `<span class="extra">queue #${r.job.id}</span>` : r.planned ? '' : '<span class="extra">not queued</span>'}
     <span class="tag ${r.status}">${r.status.toUpperCase()}</span></div>${bar}
     <div class="facts" style="margin-top:${bar ? 0 : 8}px">${facts.join('')}</div>
     <div class="facts num" style="margin-top:4px">${score(r)}${r.pairs ? ' &nbsp; pairs [' + r.pairs.join(', ') + ']' : ''}</div>${lines}${llr}
     ${r.spsa ? params(r.spsa) : r.moved ? line('moved ' + esc(r.moved)) : ''}</div>`;
 }
+// The header is what keeps another site open in this browser from driving the queue: a page
+// elsewhere cannot send it without the server's leave, which it never gives.
+async function act(id, op) {
+  try {
+    const res = await fetch('action', {method: 'POST', cache: 'no-store',
+      headers: {'Content-Type': 'application/json', 'X-Queue': '1'}, body: JSON.stringify({id, op})});
+    const m = await res.json();
+    $('#msg').textContent = m.ok ? m.message : 'refused: ' + m.error;
+  } catch (e) { $('#msg').textContent = 'the server is not answering'; }
+  tick();
+}
+function queueRow(r) {
+  const j = r.job, tag = j.verdict || r.status;
+  const what = esc(j.rung ? j.rung.toUpperCase() + ' ' + j.tc : j.tc) + (r.sprt ? ` [${r.sprt[0]}, ${r.sprt[1]}]` : '');
+  let detail = r.games ? `${r.games}${r.cap ? ' / ' + r.cap : ''} g · ${score(r, true)}` : '';
+  if (r.llr !== undefined && r.llr !== null) detail += ` · LLR <b>${sign(r.llr.toFixed(2))}</b>`;
+  const when = r.eta ? (r.status === 'queued' ? `~${clock(r.starts)} – ${clock(r.eta)}` : `ends ~${clock(r.eta)}`) : '';
+  const b = (op, text, title) => `<button onclick="act(${j.id},'${op}')" title="${title}">${text}</button>`;
+  let ctl = b('up', '▲', 'priority up') + b('down', '▼', 'priority down');
+  if (j.state === 'error' || j.hold) ctl += b('resume', 'Resume', 'back in the queue');
+  else if (j.state !== 'done') ctl += b('pause', 'Pause', 'hold it; if it is playing it stops now, its games kept');
+  if (j.state === 'done' && j.verdict === 'INCONCLUSIVE') ctl += b('uncap', 'Carry on', 'play on to a verdict');
+  ctl += `<button onclick="if (confirm('Take #${j.id} off the queue? Its games and status stay.')) act(${j.id},'remove')" title="off the queue">✕</button>`;
+  return `<tr class="q-${r.status}"><td class="num">#${j.id}</td>
+    <td>${esc(r.label)}<div class="extra">${what} · priority ${j.priority}${j.light ? ' · light' : ''}${j.note ? ' · ' + esc(j.note) : ''}</div></td>
+    <td class="tag ${tag}">${tag.toUpperCase()}</td><td class="r num hide">${detail}</td>
+    <td class="r num">${when}</td><td class="ctl">${ctl}</td></tr>`;
+}
 function render(m) {
-  const now = m.now, runs = m.runs;
+  const now = m.now, runs = m.runs, q = m.queue || [];
   $('#title').textContent = m.title || 'Runs';
   document.title = m.title ? 'Queue: ' + m.title : 'Run Queue';
   $('#summary').textContent = m.summary + ` · updated ${new Date(now * 1000).toLocaleTimeString()}`;
-  $('#live').innerHTML = runs.filter(r => r.status === 'running' || r.status === 'stalled').map(r => live(r, now)).join('');
+  $('#live').innerHTML = runs.concat(q).filter(r => r.status === 'running' || r.status === 'stalled').map(r => live(r, now)).join('');
+  $('#mh').hidden = $('#mcard').hidden = !q.length && !m.runner;
+  $('#runner').textContent = m.runner ? `runner ${m.runner.pid}: ${m.runner.waiting}`
+    : 'no runner: start one with  python tools/matchq.py run';
+  $('#qctl').innerHTML = m.queue_paused ? `<button onclick="act(null,'resume')">Resume queue</button>`
+    : `<button onclick="act(null,'pause')" title="what plays stops now, its games kept">Pause queue</button>`;
+  $('#mq').innerHTML = q.map(queueRow).join('');
   const queued = runs.filter(r => r.status === 'queued');
   $('#qh').hidden = $('#queued').parentNode.hidden = !queued.length;
   $('#queued').innerHTML = queued.map(r => `<tr class="queued"><td>${esc(r.label)}</td>
@@ -734,6 +875,29 @@ def serve(queue: Path, host: str, port: int) -> None:
                 body, kind = PAGE.encode(), "text/html; charset=utf-8"
             self.send_response(200)
             self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            # Only the page's own script sends the header, so no other site can change the queue.
+            if self.path.split("?")[0] != "/action" or self.headers.get("X-Queue") != "1":
+                self.send_error(403)
+                return
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), 4096)
+                ask = json.loads(self.rfile.read(length) or b"{}")
+                op, job = str(ask.get("op")), ask.get("id")
+                if op not in ("pause", "resume", "up", "down", "remove", "uncap"):
+                    raise ValueError(f"no such change: {op}")
+                reply = {"ok": True,
+                         "message": matchq.act(op, None if job is None else int(job))}
+            except (ValueError, TypeError, TimeoutError) as error:
+                reply = {"ok": False, "error": str(error)}
+            body = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
