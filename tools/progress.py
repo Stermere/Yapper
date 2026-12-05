@@ -8,10 +8,11 @@ when the queue should end.
 
 What it reads, all under external/games/:
 
-- matchq/, tools/matchq.py's queue of matches: each job in the order it will play, where it
-  stands, and what its runner is doing. The page has the queue's controls: priority up and down,
-  pause and resume, a capped SPRT carried on to a verdict, off the queue; and the whole queue
-  paused. Only the page itself can use them, not another site open in the same browser.
+- matchq/, tools/matchq.py's queue of matches: group by group, each job in the order it will
+  play, where it stands, and what its runner is doing. The page has the queue's controls: a job's
+  or a group's priority up and down, either paused and resumed, a capped SPRT carried on to a
+  verdict, off the queue; and the whole queue paused. Only the page itself can use them, not
+  another site open in the same browser.
 - live/*.json, which tools/match.py writes after every pair, however it was started. Whether its
   process still runs tells a match that is playing from one that was killed: the process that
   wrote it, since Windows gives a dead one's number out again within seconds. A match or a
@@ -169,7 +170,8 @@ def read_job(s: dict) -> dict:
                    epochs=s.get("epochs", 0), files=s.get("files", [0, 0]),
                    positions=s.get("positions", 0), losses=s.get("losses", []),
                    averaged=s.get("averaged"), device=s.get("device", ""),
-                   read_at=s.get("read_at") or 0.0, train_at=s.get("train_at") or 0.0)
+                   read_at=s.get("read_at") or 0.0, train_at=s.get("train_at") or 0.0,
+                   resumable=bool(s.get("resumable")))
     else:
         run.update(label=s.get("label") or f"datagen {short(s['out'])}", cap=s["cap"],
                    games=s["games"], positions=s.get("positions", 0), nodes=s.get("nodes"),
@@ -313,7 +315,8 @@ def queue_runs(statuses: dict[Path, dict], used: set, now: float) -> list[dict]:
     """tools/matchq.py's jobs in the order they will play, each with its match's status."""
     by_path = {folder(p): p for p in statuses}
     runs = []
-    for job in matchq.order(matchq.load()["jobs"]):
+    q = matchq.load()
+    for job in matchq.order(q):
         run = {"kind": "sprt" if job["sprt"] else "games", "cap": job["cap"], "planned": True,
                "sprt": job["sprt"], "tc": job["tc"]}
         found = by_path.get(folder(ROOT / job["status"]))
@@ -322,13 +325,16 @@ def queue_runs(statuses: dict[Path, dict], used: set, now: float) -> list[dict]:
             run.update(statuses[found])
         run["label"] = job["label"]
         run["job"] = {k: job.get(k) for k in ("id", "priority", "hold", "state", "note", "rung",
-                                              "tc", "verdict", "light")}
+                                              "tc", "verdict", "light", "group", "verify")}
+        group = matchq.group_of(q, job)
+        run["group"] = {"name": job["group"], "priority": group["priority"],
+                        "hold": group["hold"]}
         if job["state"] == "running":
             run["status"] = settle(run, False, now) if "source" in run else "running"
         elif job["state"] in ("done", "error"):
             run["status"] = job["state"]
         else:
-            run["status"] = "held" if job.get("hold") else "queued"
+            run["status"] = "held" if job.get("hold") or group["hold"] else "queued"
         runs.append(run)
     return runs
 
@@ -555,8 +561,10 @@ def queue_line(run: dict, width: int) -> str:
                       if run["status"] == "queued" else f"ends ~{clock(run['eta'])}")
     what = f"{j['rung'] or j['tc']}" + (f" [{run['sprt'][0]:g}, {run['sprt'][1]:g}]"
                                         if run.get("sprt") else "")
+    if j.get("verify"):
+        what += f" > {j['verify']['rung']}"
     tag = j.get("verdict") or run["status"]
-    return (f"  #{j['id']:<3} p{j['priority']:<2} {tag:<12} {run['label'][:width].ljust(width)}  "
+    return (f"    #{j['id']:<3} p{j['priority']:<2} {tag:<12} {run['label'][:width].ljust(width)}  "
             f"{what:<16} {'  '.join(detail)}")
 
 
@@ -638,7 +646,13 @@ def render_text(model: dict, colour: bool) -> str:
                 else "no runner: start one with `python tools/matchq.py run`")
         out += ["", paint("1", "Match queue") + ("  paused" if model.get("queue_paused") else "")
                 + "  " + paint("2", head)]
-        out += [queue_line(run, width) for run in queue]
+        group = None
+        for run in queue:
+            if run["group"]["name"] != group:
+                group = run["group"]["name"]
+                out.append(f"  {paint('1', group)}  p{run['group']['priority']}"
+                           + (paint("2", "  held") if run["group"]["hold"] else ""))
+            out.append(queue_line(run, width))
     return "\n".join(out)
 
 
@@ -702,6 +716,8 @@ h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(-
 .held { color:var(--warn); } .error { color:var(--bad); }
 .q-held td, .q-done td:not(.ctl):not(.tag), .q-error td:not(.ctl):not(.tag) { color:var(--mute); }
 td.ctl { white-space:nowrap; text-align:right; }
+tr.qgroup td { padding-top:12px; border-bottom:1px solid var(--line); }
+tr.qgroup:first-child td { padding-top:2px; }
 button { font:inherit; font-size:12px; line-height:1.2; padding:3px 8px; margin-left:4px;
   border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink);
   cursor:pointer; }
@@ -804,18 +820,36 @@ function live(r, now) {
 }
 // The header is what keeps another site open in this browser from driving the queue: a page
 // elsewhere cannot send it without the server's leave, which it never gives.
-async function act(id, op) {
+async function act(id, op, group) {
   try {
     const res = await fetch('action', {method: 'POST', cache: 'no-store',
-      headers: {'Content-Type': 'application/json', 'X-Queue': '1'}, body: JSON.stringify({id, op})});
+      headers: {'Content-Type': 'application/json', 'X-Queue': '1'}, body: JSON.stringify({id, op, group})});
     const m = await res.json();
     $('#msg').textContent = m.ok ? m.message : 'refused: ' + m.error;
   } catch (e) { $('#msg').textContent = 'the server is not answering'; }
   tick();
 }
+// Group names are letters, digits, '.', '_' and '-' (tools/matchq.py), so safe in a quoted argument.
+function groupRow(g) {
+  const b = (op, text, title) => `<button onclick="act(null,'${op}','${g.name}')" title="${title}">${text}</button>`;
+  const ctl = b('up', '▲', 'group priority up') + b('down', '▼', 'group priority down')
+    + (g.hold ? b('resume', 'Resume', 'the group plays again')
+              : b('pause', 'Pause', 'hold the group; what of it plays stops now, its games kept'));
+  return `<tr class="qgroup"><td colspan="5"><b>${esc(g.name)}</b>
+    <span class="extra">group priority ${g.priority}${g.hold ? ' · held' : ''}</span></td><td class="ctl">${ctl}</td></tr>`;
+}
+function queueRows(q) {
+  let group = null, out = '';
+  for (const r of q) {
+    if (r.group.name !== group) { group = r.group.name; out += groupRow(r.group); }
+    out += queueRow(r);
+  }
+  return out;
+}
 function queueRow(r) {
   const j = r.job, tag = j.verdict || r.status;
-  const what = esc(j.rung ? j.rung.toUpperCase() + ' ' + j.tc : j.tc) + (r.sprt ? ` [${r.sprt[0]}, ${r.sprt[1]}]` : '');
+  const what = esc(j.rung ? j.rung.toUpperCase() + ' ' + j.tc : j.tc) + (r.sprt ? ` [${r.sprt[0]}, ${r.sprt[1]}]` : '')
+    + (j.verify ? ` → ${j.verify.rung.toUpperCase()} if it passes` : '');
   let detail = r.games ? `${r.games}${r.cap ? ' / ' + r.cap : ''} g · ${score(r, true)}` : '';
   if (r.llr !== undefined && r.llr !== null) detail += ` · LLR <b>${sign(r.llr.toFixed(2))}</b>`;
   const when = r.eta ? (r.status === 'queued' ? `~${clock(r.starts)} – ${clock(r.eta)}` : `ends ~${clock(r.eta)}`) : '';
@@ -841,7 +875,7 @@ function render(m) {
     : 'no runner: start one with  python tools/matchq.py run';
   $('#qctl').innerHTML = m.queue_paused ? `<button onclick="act(null,'resume')">Resume queue</button>`
     : `<button onclick="act(null,'pause')" title="what plays stops now, its games kept">Pause queue</button>`;
-  $('#mq').innerHTML = q.map(queueRow).join('');
+  $('#mq').innerHTML = queueRows(q);
   const queued = runs.filter(r => r.status === 'queued');
   $('#qh').hidden = $('#queued').parentNode.hidden = !queued.length;
   $('#queued').innerHTML = queued.map(r => `<tr class="queued"><td>${esc(r.label)}</td>
@@ -888,11 +922,11 @@ def serve(queue: Path, host: str, port: int) -> None:
             try:
                 length = min(int(self.headers.get("Content-Length") or 0), 4096)
                 ask = json.loads(self.rfile.read(length) or b"{}")
-                op, job = str(ask.get("op")), ask.get("id")
+                op, job, group = str(ask.get("op")), ask.get("id"), ask.get("group")
                 if op not in ("pause", "resume", "up", "down", "remove", "uncap"):
                     raise ValueError(f"no such change: {op}")
-                reply = {"ok": True,
-                         "message": matchq.act(op, None if job is None else int(job))}
+                target = str(group) if group is not None else None if job is None else int(job)
+                reply = {"ok": True, "message": matchq.act(op, target)}
             except (ValueError, TypeError, TimeoutError) as error:
                 reply = {"ok": False, "error": str(error)}
             body = json.dumps(reply).encode()

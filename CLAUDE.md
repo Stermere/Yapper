@@ -126,10 +126,11 @@ Read [docs/TESTING.md](docs/TESTING.md). Record every result in
   Do not commit an Elo claim without one, and do not argue a patch is good because it seems
   obviously good. Roughly half of obviously better patches in chess measure neutral or
   worse.
-- **LTC decides, and an SPRT plays to a verdict.** The rungs are VSTC 2+0.02 (smoke only), STC
-  8+0.08 (a screen for changes that cost no speed and leave depth alone), LTC 30+0.3 and VLTC
-  120+1.2. Bounds `[0, 5]` for a gain, `[-5, 0]` for non-regression. No game cap: INCONCLUSIVE
-  at a cap is unfinished, not a result. Queue SPRTs with `tools/matchq.py`, which pauses and
+- **STC screens, LTC decides, and an SPRT plays to a verdict.** The rungs are VSTC 2+0.02 (smoke
+  only), STC 8+0.08 (where every SPRT starts; a fail stands), LTC 30+0.3 (what decides, for what
+  passed STC) and VLTC 120+1.2. Bounds `[0, 5]` for a gain, `[-5, 0]` for non-regression. No game
+  cap: INCONCLUSIVE at a cap is unfinished, not a result. Queue SPRTs with `tools/matchq.py`, in
+  your line of work's group: it adds the LTC test itself when a screen passes, and pauses and
   resumes them without losing a game. A stopped test is carried on, never read and never restarted
   on a new seed.
 - **One change per test.** Two at once tells you nothing about either.
@@ -172,7 +173,7 @@ pass.
 | `tools/takref.py` | the rules, written to be obviously right rather than fast |
 | `tools/perftdiff.py` | fuzz the engine against takref, seal suites |
 | `tools/match.py` | TEI match runner, referee and pentanomial SPRT; saves after every pair, `--resume` carries on |
-| `tools/matchq.py` | the match queue: one at a time by priority, paused and resumed, giving way to any other job; `run` is its runner |
+| `tools/matchq.py` | the match queue: one at a time, by group then priority, paused and resumed, giving way to any other job; a passed STC screen queues its LTC test; `run` is its runner |
 | `tools/tune.py` | SPSA over `src/tune.h` by self-play of a `TUNE=on` build; prints a candidate for an SPRT |
 | `tools/progress.py` | every long run live, with ETAs: the match queue with its controls, the status files of matches, tunes, fits and datagen, `external/games/queue.txt`, fresh logs |
 | `tools/ptnlink.py` | a ptn.ninja link for a game |
@@ -186,6 +187,6 @@ pass.
 | `tools/playtak.py` | PlayTak's history of games between people, as PTN for `mkopenings.py` |
 | `tools/datacheck.py` | read training data without the engine, and check it against takref |
 | `docs/` | status, architecture, testing, TEI, data, experiments |
-| `external/` | **gitignored**: baseline binaries, match output, training data |
+| `external/` | **gitignored**: baseline binaries, match output, training data, full experiment write-ups (`external/experiments/`) |
 
 Never commit anything under `external/`, and never commit binaries.

@@ -4,7 +4,7 @@ tune.py - SPSA over the tunables in src/tune.h, by self-play of a `make TUNE=on`
     make TUNE=on EXE=yapper-tune
     python tools/tune.py --list
     python tools/tune.py --name lmr --params LmrBase,LmrDivisor,LmrMoves \
-        --pairs 3000 --r-end 0.01 --tc ltc --book tests/books/6s_4ply.txt
+        --pairs 3000 --r-end 0.01 --tc ltc --book tests/books/6s_4ply_12k.txt
     python tools/tune.py --name lmr --pause     # from another terminal
     python tools/tune.py --name lmr --resume
     python tools/tune.py --name lmr --report

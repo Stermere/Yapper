@@ -3,16 +3,27 @@ matchq.py - a queue of matches, played one at a time by priority, each paused an
 no game is lost, and giving the machine up to anything else that needs it.
 
     python tools/matchq.py run               # the runner: leave it going in a terminal of its own
-    python tools/matchq.py add --label "E176 LMR" -- --base external/baselines/base.exe \
-        --sprt --tc ltc --book tests/books/6s_4ply.txt
+    python tools/matchq.py add --group search --label "E176 LMR" -- \
+        --base external/baselines/base.exe --sprt --book tests/books/6s_4ply_12k.txt
     python tools/matchq.py list
-    python tools/matchq.py priority 3 2      # higher plays first
+    python tools/matchq.py priority 3 2      # a job, within its group: higher plays first
+    python tools/matchq.py priority search 1 # a group, among the groups
+    python tools/matchq.py group 3 search    # a job into another group
     python tools/matchq.py pause 3           # hold it; if it is playing it stops now, games kept
     python tools/matchq.py resume 3
-    python tools/matchq.py pause             # the whole queue; `resume` the same way
+    python tools/matchq.py pause search      # a whole group; `resume` the same way
+    python tools/matchq.py pause             # the whole queue
     python tools/matchq.py uncap 3           # a capped SPRT that stopped short, on to a verdict
     python tools/matchq.py remove 3          # off the queue; its games, PTN and status stay
     python tools/matchq.py stop              # stop what is playing and end the runner
+
+Jobs sit in groups, one to a line of work, so that a session orders its own jobs without
+reordering anyone else's. A group's priority decides between groups, and a job's within its group;
+groups of one priority play in the order they were made, and a group lasts while it has jobs.
+
+An SPRT at STC is a screen (docs/TESTING.md). When it passes, the queue adds the same match at LTC
+on [0, 5], on the next seed, to the screen's group at its priority. --verify names another rung or
+other bounds, as `ltc:-5,0` for a removal, or `none`.
 
 Everything after `--` is tools/match.py's command line. `add` copies the two binaries, apart from
 the rivals in external/engines/, so a queued test plays the build it was queued with whatever is
@@ -72,6 +83,8 @@ TICK = 2.0
 CONFIRM = 5.0  # seen this long before the queue gives way to it: a --report is not a run
 IDLE = 180.0
 STOP_WAIT = 60.0  # a match asked to stop now that has not after this long is killed
+DEFAULT_GROUP = "default"
+GROUP_NAME = re.compile(r"[A-Za-z0-9_.-]{1,24}")  # safe on a command line and inside the page
 
 JOB_SCRIPTS = {"match.py", "tune.py", "datagen.py", "perftdiff.py", "speedcmp.py"}
 JOB_COMMANDS = {"nntrain", "policyfit", "datagen", "selftest"}
@@ -126,18 +139,28 @@ def load() -> dict:
     """The queue as it stands. Safe without the lock, since every write swaps the whole file."""
     for attempt in range(20):
         try:
-            return json.loads(JOBS.read_text(encoding="utf-8"))
+            return grouped(json.loads(JOBS.read_text(encoding="utf-8")))
         except FileNotFoundError:
-            return {"paused": False, "stop": False, "next": 1, "jobs": []}
+            return {"paused": False, "stop": False, "next": 1, "jobs": [], "groups": {}}
         except (PermissionError, ValueError):
             time.sleep(0.05)
-    return json.loads(JOBS.read_text(encoding="utf-8"))
+    return grouped(json.loads(JOBS.read_text(encoding="utf-8")))
+
+
+def grouped(q: dict) -> dict:
+    """Every job in a group that has an entry, as a queue saved before groups had neither."""
+    groups = q.setdefault("groups", {})
+    for job in q["jobs"]:
+        groups.setdefault(job.setdefault("group", DEFAULT_GROUP), {"priority": 0, "hold": False})
+    return q
 
 
 def update(change):
     with locked():
         q = load()
         result = change(q)
+        used = {j["group"] for j in q["jobs"]}
+        q["groups"] = {name: g for name, g in q["groups"].items() if name in used}
         write_json(JOBS, q)
         return result
 
@@ -146,24 +169,45 @@ def find(q: dict, job_id: int | None) -> dict | None:
     return next((j for j in q["jobs"] if j["id"] == job_id), None)
 
 
-def runnable(job: dict) -> bool:
-    return job["state"] == "queued" and not job.get("hold") and not job.get("removed")
+def group_name(text: str) -> str:
+    if not GROUP_NAME.fullmatch(text) or text.isdigit():
+        raise ValueError(f"a group's name is up to 24 letters, digits, '.', '_' or '-', and not "
+                         f"all digits, since a number names a job: {text!r}")
+    return text
+
+
+def group_of(q: dict, job: dict) -> dict:
+    return q["groups"].get(job["group"]) or {"priority": 0, "hold": False}
+
+
+def runnable(q: dict, job: dict) -> bool:
+    return (job["state"] == "queued" and not job.get("hold") and not job.get("removed")
+            and not group_of(q, job)["hold"])
+
+
+def standing(q: dict, job: dict) -> tuple:
+    """Where a job stands, lowest first: its group's priority, then the group made first, then
+    its own priority."""
+    names = list(q["groups"])
+    made = names.index(job["group"]) if job["group"] in names else len(names)
+    return -group_of(q, job)["priority"], made, -job["priority"]
 
 
 def best(q: dict) -> dict | None:
-    """The job to play next: highest priority, then the one queued first."""
-    ready = [j for j in q["jobs"] if runnable(j)]
-    return min(ready, key=lambda j: (-j["priority"], j["id"])) if ready else None
+    """The job to play next: the one standing highest, then the one queued first."""
+    ready = [j for j in q["jobs"] if runnable(q, j)]
+    return min(ready, key=lambda j: (standing(q, j), j["id"])) if ready else None
 
 
-def order(jobs: list[dict]) -> list[dict]:
-    """The order they will play in, for showing: what plays, what waits, what is held, the rest."""
+def order(q: dict) -> list[dict]:
+    """The jobs as they will play, for showing: group by group, held groups last, and in each
+    group what plays, what waits, what is held, then the rest."""
     def rank(j: dict) -> tuple:
         place = {"running": 0, "queued": 1, "error": 3, "done": 4}.get(j["state"], 5)
         if place == 1 and j.get("hold"):
             place = 2
-        return place, -j["priority"], j["id"]
-    return sorted(jobs, key=rank)
+        return group_of(q, j)["hold"], standing(q, j)[:2], place, -j["priority"], j["id"]
+    return sorted(q["jobs"], key=rank)
 
 
 def read_runner() -> dict | None:
@@ -174,18 +218,41 @@ def read_runner() -> dict | None:
 
 # -- what the user does: the command line and tools/progress.py's page
 
-def act(op: str, job_id: int | None = None, value: int | None = None) -> str:
-    """One change to the queue, and what it did, in words; ValueError for one that cannot be."""
+def act(op: str, target: int | str | None = None, value: int | str | None = None) -> str:
+    """One change to the queue, and what it did, in words; ValueError for one that cannot be.
+    The target is a job's number, a group's name, or None for the whole queue."""
+    def change_group(q: dict, name: str) -> str:
+        group = q["groups"].get(name)
+        if group is None:
+            raise ValueError(f"no group {name}: `add --group {name}` makes one")
+        if op in ("pause", "resume"):
+            group["hold"] = op == "pause"
+            return (f"group {name} is held: what of it plays stops now, its games kept"
+                    if group["hold"] else f"group {name} plays again")
+        if op in ("priority", "up", "down"):
+            group["priority"] = int(value) if op == "priority" else \
+                group["priority"] + (1 if op == "up" else -1)
+            return f"group {name} has priority {group['priority']}"
+        raise ValueError(f"{op} takes a job, not a group")
+
     def change(q: dict) -> str:
-        if job_id is None:
+        if target is None:
             if op in ("pause", "resume"):
                 q["paused"] = op == "pause"
                 return ("the queue is paused: what plays stops now, its games kept" if q["paused"]
                         else "the queue plays again")
-            raise ValueError(f"{op} needs a job")
+            raise ValueError(f"{op} needs a job or a group")
+        if isinstance(target, str):
+            return change_group(q, target)
+        job_id = target
         job = find(q, job_id)
         if job is None:
             raise ValueError(f"no job #{job_id}")
+        if op == "group":
+            name = group_name(str(value))
+            q["groups"].setdefault(name, {"priority": 0, "hold": False})
+            job["group"] = name
+            return f"#{job_id} is in group {name}"
         if op == "pause":
             job["hold"] = True
             return (f"#{job_id} stops now, its games kept" if job["state"] == "running"
@@ -198,7 +265,7 @@ def act(op: str, job_id: int | None = None, value: int | None = None) -> str:
         if op in ("priority", "up", "down"):
             job["priority"] = int(value) if op == "priority" else \
                 job["priority"] + (1 if op == "up" else -1)
-            return f"#{job_id} has priority {job['priority']}"
+            return f"#{job_id} has priority {job['priority']} in group {job['group']}"
         if op == "uncap":
             if not job.get("sprt"):
                 raise ValueError(f"#{job_id} is not an SPRT")
@@ -241,7 +308,39 @@ def private_copy(path: str) -> str:
     return str(copy.relative_to(ROOT) if ROOT in copy.parents else copy).replace("\\", "/")
 
 
-def add(argv: list[str], label: str | None, priority: int, keep_paths: bool) -> dict:
+def limits_of(args) -> tuple[bool, str | None, str]:
+    """Whether both sides play fixed limits, the rung if it is one, and the control in words."""
+    fixed = all(n or d or s for n, d, s in (
+        (args.dev_nodes, args.dev_depth, args.dev_softnodes),
+        (args.base_nodes, args.base_depth, args.base_softnodes)))
+    rung = args.tc.lower() if args.tc.lower() in match.LADDER and not fixed else None
+    tc = match.limit_text(args.tc, args.dev_nodes, args.dev_depth, args.dev_softnodes) if fixed \
+        else match.LADDER[rung][0] if rung else args.tc
+    return fixed, rung, tc
+
+
+def parse_verify(text: str | None, sprt: bool, rung: str | None) -> dict | None:
+    """The rung and bounds a pass goes on to, or None: an STC SPRT is a screen unless told."""
+    if text is None:
+        return {"rung": "ltc", "elo": [0.0, 5.0]} if sprt and rung == "stc" else None
+    if text.lower() == "none":
+        return None
+    if not sprt:
+        raise ValueError("--verify follows an SPRT's pass, and this is not an SPRT")
+    name, _, bounds = text.lower().partition(":")
+    if name not in match.LADDER:
+        raise ValueError(f"--verify takes a rung, one of {', '.join(match.LADDER)}: {text}")
+    try:
+        elo = [float(x) for x in bounds.split(",")] if bounds else [0.0, 5.0]
+    except ValueError:
+        elo = []
+    if len(elo) != 2 or elo[0] >= elo[1]:
+        raise ValueError(f"--verify's bounds are elo0,elo1, lower first, as ltc:-5,0: {text}")
+    return {"rung": name, "elo": elo}
+
+
+def add(argv: list[str], label: str | None, priority: int, keep_paths: bool,
+        group: str = DEFAULT_GROUP, verify: str | None = None) -> dict:
     if Path.cwd().resolve() != ROOT:
         raise ValueError(f"run from the repository's root, {ROOT}: the runner reads every path "
                          f"from there")
@@ -253,43 +352,60 @@ def add(argv: list[str], label: str | None, priority: int, keep_paths: bool) -> 
     for what, path in (("dev", args.dev), ("base", args.base), ("book", args.book)):
         if path and not Path(path).is_file():
             raise ValueError(f"no {what} at {path}")
+    group = group_name(group)
+    plan = parse_verify(verify, args.sprt, limits_of(args)[1])
     argv = list(argv)
     if not keep_paths:
         for flag, path in (("--dev", args.dev), ("--base", args.base)):
             if ENGINES not in Path(path).resolve().parents:
                 argv = with_flag(argv, flag, private_copy(path))
-    fixed = all(n or d or s for n, d, s in (
-        (args.dev_nodes, args.dev_depth, args.dev_softnodes),
-        (args.base_nodes, args.base_depth, args.base_softnodes)))
-    rung = args.tc.lower() if args.tc.lower() in match.LADDER and not fixed else None
-    tc = match.limit_text(args.tc, args.dev_nodes, args.dev_depth, args.dev_softnodes) if fixed \
-        else match.LADDER[rung][0] if rung else args.tc
     label = label or args.label or f"{Path(args.dev).stem} vs {Path(args.base).stem}"
-    argv = with_flag(argv, "--label", label)
+    return update(lambda q: enqueue(q, argv, label, priority, group, plan))
 
-    def change(q: dict) -> dict:
-        number = q["next"]
-        while (match.LIVE / f"q{number}.json").exists() or (QDIR / f"q{number}.ptn").exists():
-            number += 1  # a status left from a queue that was cleared must not be taken for this
-        q["next"] = number + 1
-        job_argv = argv
-        if not args.ptn:
-            job_argv = with_flag(job_argv, "--ptn", f"external/games/matchq/q{number}.ptn")
-        if not args.status:
-            job_argv = with_flag(job_argv, "--status", f"external/games/live/q{number}.json")
-        parsed = match.make_parser().parse_args(job_argv)
-        job = {"id": number, "label": label, "priority": priority, "hold": False,
-               "state": "queued", "argv": job_argv, "added": time.time(),
-               "status": os.path.relpath(match.status_path_of(parsed).resolve(), ROOT),
-               "log": str(Path(parsed.ptn).with_suffix(".log")),
-               "sprt": [args.elo0, args.elo1] if args.sprt else None,
-               "tc": tc, "rung": rung,
-               "cap": args.games or (None if args.sprt else 100), "fixed": fixed,
-               "light": fixed and args.concurrency <= (os.cpu_count() or 2) // 2,
-               "pid": None, "note": ""}
-        q["jobs"].append(job)
-        return job
-    return update(change)
+
+def enqueue(q: dict, argv: list[str], label: str, priority: int, group: str,
+            verify: dict | None, extra: dict | None = None) -> dict:
+    """A job onto `q`, which the caller holds under the lock, with a PTN and a status of its own
+    unless argv names them."""
+    args = match.make_parser().parse_args(argv)
+    fixed, rung, tc = limits_of(args)
+    argv = with_flag(argv, "--label", label)
+    number = q["next"]
+    while (match.LIVE / f"q{number}.json").exists() or (QDIR / f"q{number}.ptn").exists():
+        number += 1  # a status left from a queue that was cleared must not be taken for this
+    q["next"] = number + 1
+    job_argv = argv
+    if not args.ptn:
+        job_argv = with_flag(job_argv, "--ptn", f"external/games/matchq/q{number}.ptn")
+    if not args.status:
+        job_argv = with_flag(job_argv, "--status", f"external/games/live/q{number}.json")
+    parsed = match.make_parser().parse_args(job_argv)
+    q["groups"].setdefault(group, {"priority": 0, "hold": False})
+    job = {"id": number, "label": label, "group": group, "priority": priority, "hold": False,
+           "state": "queued", "argv": job_argv, "added": time.time(),
+           "status": os.path.relpath(match.status_path_of(parsed).resolve(), ROOT),
+           "log": str(Path(parsed.ptn).with_suffix(".log")),
+           "sprt": [args.elo0, args.elo1] if args.sprt else None,
+           "tc": tc, "rung": rung,
+           "cap": args.games or (None if args.sprt else 100), "fixed": fixed,
+           "light": fixed and args.concurrency <= (os.cpu_count() or 2) // 2,
+           "verify": verify, "pid": None, "note": "", **(extra or {})}
+    q["jobs"].append(job)
+    return job
+
+
+def verification(q: dict, screen: dict) -> dict:
+    """The match a passed screen goes on to: the same binaries, book and options at the rung and
+    bounds it names. On the next seed, or the openings it passed on would come first again."""
+    plan, argv = screen["verify"], screen["argv"]
+    seed = match.make_parser().parse_args(argv).seed
+    for flag in ("--ptn", "--status", "--games"):
+        argv = with_flag(argv, flag, None)
+    for flag, value in (("--tc", plan["rung"]), ("--elo0", f"{plan['elo'][0]:g}"),
+                        ("--elo1", f"{plan['elo'][1]:g}"), ("--seed", str(seed + 1))):
+        argv = with_flag(argv, flag, value)
+    return enqueue(q, argv, f"{screen['label']}, {plan['rung'].upper()} verify",
+                   screen["priority"], screen["group"], None, {"screen": screen["id"]})
 
 
 # -- the machine
@@ -492,6 +608,11 @@ def settle(playing: Playing, code: int | None) -> None:
         if status.get("finished"):
             job["state"], job["verdict"] = "done", status.get("verdict")
             job["note"] = f"{status.get('games', 0)} games"
+            if (job["verdict"] == "PASSED" and job.get("verify") and not job.get("verified_by")
+                    and not job.get("removed")):
+                job["verified_by"] = verification(q, job)["id"]
+            if job.get("verified_by"):
+                job["note"] += f"; #{job['verified_by']} verifies it"
         elif playing.asked or code == match.PAUSED or playing.popen is None:
             # An adopted match that ended without a verdict was stopped from outside; it is saved.
             job["state"] = "queued"
@@ -502,7 +623,7 @@ def settle(playing: Playing, code: int | None) -> None:
         if job.get("removed"):
             q["jobs"].remove(job)
             return "removed"
-        return job["state"]
+        return f"{job['state']}: {job['note']}" if job["note"] else job["state"]
     outcome = update(change)
     say(f"#{playing.id} {outcome}")
 
@@ -555,12 +676,13 @@ def run(idle: float) -> int:
                     want = ("now", "removed")
                 elif q.get("stop"):
                     want = ("now", "the runner stops")
-                elif q.get("paused") or job.get("hold"):
+                elif q.get("paused") or job.get("hold") or group_of(q, job)["hold"]:
                     want = ("now", "paused")
                 elif (what := machine.blocker(job, TICK * 2)):
                     want = ("now", f"the machine is taken: {what}")
-                elif top and top["id"] != job["id"] and top["priority"] > job["priority"]:
-                    want = ("drain", f"#{top['id']} has priority {top['priority']}")
+                elif top and top["id"] != job["id"] and standing(q, top) < standing(q, job):
+                    want = ("drain", f"#{top['id']} stands higher, group {top['group']} "
+                                     f"priority {top['priority']}")
                 else:
                     want = None
                 if want:
@@ -626,13 +748,26 @@ def show() -> None:
         print("no runner: start one with `python tools/matchq.py run`")
     if q.get("paused"):
         print("the queue is paused")
-    for job in order(q["jobs"]):
+    group = None
+    for job in order(q):
+        if job["group"] != group:
+            group, g = job["group"], group_of(q, job)
+            print(f"  {group}  p{g['priority']}" + ("  held" if g["hold"] else ""))
         state = "held" if job["state"] == "queued" and job.get("hold") else job["state"]
-        what = job["rung"] or job["tc"]
-        print(f"  #{job['id']:<4} p{job['priority']:<3} {state:<8} {job['label'][:44]:<44} "
+        what = (job["rung"] or job["tc"]) + (f">{job['verify']['rung']}" if job.get("verify")
+                                             else "")
+        print(f"    #{job['id']:<4} p{job['priority']:<3} {state:<8} {job['label'][:44]:<44} "
               f"{what:<8} {describe(job)}")
         if job.get("note"):
-            print(f"        {job['note']}")
+            print(f"          {job['note']}")
+
+
+def target_of(text: str | int | None) -> int | str | None:
+    """A job's number, as 3 or #3, or else a group's name."""
+    if text is None or isinstance(text, int):
+        return text
+    text = text.lstrip("#")
+    return int(text) if text.isdigit() else text
 
 
 def main() -> int:
@@ -646,17 +781,24 @@ def main() -> int:
                    help="seconds the machine must be free before a match starts or carries on")
     p = sub.add_parser("add", help="queue a match: options, then -- and match.py's command line")
     p.add_argument("--label")
-    p.add_argument("--priority", type=int, default=0)
+    p.add_argument("--group", default=DEFAULT_GROUP,
+                   help="the line of work it belongs to, made on first use")
+    p.add_argument("--priority", type=int, default=0, help="within its group: higher plays first")
+    p.add_argument("--verify", help="for an SPRT, the rung[:elo0,elo1] a pass goes on to, or none; "
+                                    "an STC SPRT goes on to ltc:0,5 unless told")
     p.add_argument("--keep-paths", action="store_true",
                    help="play the binaries where they are rather than copies of them as they are")
     p.add_argument("argv", nargs=argparse.REMAINDER)
-    sub.add_parser("list", help="the queue, in the order it plays")
+    sub.add_parser("list", help="the queue, group by group in the order it plays")
     for name in ("pause", "resume"):
-        p = sub.add_parser(name, help=f"{name} a job, or with no number the whole queue")
-        p.add_argument("id", type=int, nargs="?")
-    p = sub.add_parser("priority", help="set a job's priority: higher plays first")
-    p.add_argument("id", type=int)
+        p = sub.add_parser(name, help=f"{name} a job or a group, or with neither the whole queue")
+        p.add_argument("target", nargs="?", help="a job's number or a group's name")
+    p = sub.add_parser("priority", help="set a job's priority within its group, or a group's")
+    p.add_argument("target", help="a job's number or a group's name")
     p.add_argument("value", type=int)
+    p = sub.add_parser("group", help="move a job to another group, made if new")
+    p.add_argument("id", type=int)
+    p.add_argument("name")
     for name, text in (("remove", "take a job off the queue; its games and status stay"),
                        ("uncap", "carry a capped SPRT on to a verdict")):
         p = sub.add_parser(name, help=text)
@@ -672,14 +814,22 @@ def main() -> int:
             return 0
         if args.command == "add":
             argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-            job = add(argv, args.label, args.priority, args.keep_paths)
+            job = add(argv, args.label, args.priority, args.keep_paths, args.group, args.verify)
             if job["sprt"] and job["cap"]:
                 print(f"warning: a capped SPRT can stop short of a verdict, which is no result; "
                       f"`uncap {job['id']}` carries it on", file=sys.stderr)
             if job["sprt"] and job["rung"] == "vstc":
                 print("warning: VSTC decides nothing (docs/TESTING.md)", file=sys.stderr)
-            place = [j["id"] for j in order(load()["jobs"])].index(job["id"]) + 1
-            print(f"#{job['id']} queued, {place} in line: {job['label']}")
+            if job["sprt"] and job["rung"] == "ltc":
+                print("warning: an SPRT starts at STC, and LTC verifies what passes there "
+                      "(docs/TESTING.md); start at LTC only what was tuned there",
+                      file=sys.stderr)
+            place = [j["id"] for j in order(load())].index(job["id"]) + 1
+            then = (f"; a pass goes on to {job['verify']['rung']} "
+                    f"[{job['verify']['elo'][0]:g}, {job['verify']['elo'][1]:g}]"
+                    if job.get("verify") else "")
+            print(f"#{job['id']} queued in group {job['group']}, {place} in line: "
+                  f"{job['label']}{then}")
             if not read_runner():
                 print("no runner is going: start one with `python tools/matchq.py run`")
             return 0
@@ -690,8 +840,11 @@ def main() -> int:
             update(lambda q: q.update(stop=True))
             print("the runner stops what is playing, keeping its games, and ends")
             return 0
-        value = getattr(args, "value", None)
-        print(act(args.command, getattr(args, "id", None), value))
+        if args.command == "group":
+            print(act("group", args.id, args.name))
+            return 0
+        target = getattr(args, "target", getattr(args, "id", None))
+        print(act(args.command, target_of(target), getattr(args, "value", None)))
         return 0
     except (ValueError, TimeoutError) as error:
         print(error, file=sys.stderr)

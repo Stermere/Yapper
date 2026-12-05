@@ -41,13 +41,15 @@ Yapper speaks [TEI](docs/TEI.md), so it works with the tools the Tak community a
 It also has its own match runner, which needs nothing but Python:
 
 ```sh
-python tools/match.py --base old.exe --sprt --tc ltc --book tests/books/6s_4ply.txt \
+python tools/match.py --base old.exe --sprt --tc stc --book tests/books/6s_4ply_12k.txt \
     --ptn external/games/run.ptn
 python tools/ptnlink.py external/games/run.ptn 17     # a ptn.ninja link for game 17
 ```
 
-An SPRT plays until it reaches a verdict, and `--resume` carries on one that was stopped.
-`tools/matchq.py` queues them, one at a time, pausing and resuming each as the machine allows.
+An SPRT plays until it reaches a verdict, and `--resume` carries on one that was stopped. It
+starts at STC, a screen, and what passes is decided at LTC (docs/TESTING.md). `tools/matchq.py`
+queues them, one at a time, pausing and resuming each as the machine allows, and adds the LTC test
+itself when a screen passes.
 
 From the command line:
 

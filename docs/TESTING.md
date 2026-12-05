@@ -8,7 +8,7 @@
 | **bench** | Did the search change, and how fast is it? | Every build |
 | **speed** | Are we still ahead of the baselines? | Any change to the hot path |
 | **datacheck** | Is training data right, and repeatable? | Any change to datagen |
-| **SPRT** | Does this actually gain Elo? | Every behavioural change, at LTC, to a verdict |
+| **SPRT** | Does this actually gain Elo? | Every behavioural change: screened at STC, kept at LTC, each to a verdict |
 | **SPSA** | Where might the tunables be better? | Before an SPRT, never instead of one |
 
 ## Three independent opinions on the rules
@@ -123,10 +123,12 @@ nearly all of them, and report an empty loop as a record.
 ```sh
 cp yapper.exe external/baselines/base.exe     # before making the change
 make
-python tools/matchq.py add --label "what changed" -- \
-    --base external/baselines/base.exe --sprt --tc ltc --book tests/books/6s_4ply.txt
+python tools/matchq.py add --group search --label "what changed" -- \
+    --base external/baselines/base.exe --sprt --tc stc --book tests/books/6s_4ply_12k.txt
 python tools/matchq.py run                    # in a terminal of its own, left going
 ```
+
+That is the screen. When it passes, the queue adds the LTC test that decides, by itself.
 
 Matches are on 6x6 with 2 komi, where the strongest engines are compared. Each opening is
 played twice with colours reversed, and the pair is the unit of evidence: the pentanomial model
@@ -134,24 +136,41 @@ reads pairs, which cancels the book's bias and needs far fewer games than counti
 test is a GSPRT with bounds `[elo0, elo1]` and error rates `alpha`, `beta`, default `[0, 5]` and
 0.05 each. One change per test.
 
+The book is `6s_4ply_12k.txt`, 12,000 openings, so a test of 24,000 games meets none twice. The
+1,000 of `6s_4ply.txt` came round five times in an average `[0, 5]` test, the games partly
+replayed themselves, and the pairs the test counted as new agreed with their earlier selves,
++0.11 at 30+0.3: E186. A test begun on the short book stays on it, and so do rival gauntlets, which
+are compared on its openings.
+
 ### Time controls
 
 Four rungs, each about four times the last. `--tc` takes their names, in `tools/match.py` and
-`tools/tune.py`, and each side then gets the rung's table unless its options name one.
+`tools/tune.py`, and each side then gets the rung's table unless its options name one. STC is
+match.py's default.
 
 | Rung | Clock | Hash | What it is for |
 |---|---|---|---|
 | VSTC | 2+0.02 | 64 | Smoke only: a short match before a long one, for crashes, illegal moves and forfeits. It decides nothing and tunes nothing. Too short for 8x8, where engines flag: smoke there at STC |
-| STC | 8+0.08 | 64 | A screen before LTC, for a change that costs no speed and leaves the search's depth alone, such as a refit of the same shape. A fail here stands |
-| LTC | 30+0.3 | 128 | What decides. Every behavioural change kept has passed here. One that costs speed, or touches pruning, reductions, extensions or the clock, starts here |
+| STC | 8+0.08 | 64 | The screen, where every SPRT starts. A fail here stands; a pass goes on to LTC |
+| LTC | 30+0.3 | 128 | What decides. Every behavioural change kept has passed the screen and then here. An SPSA candidate tuned here is the one test that starts here |
 | VLTC | 120+1.2 | 256 | Scaling. A clock change and an SPSA result confirm here once they pass at LTC, as a non-regression test. Rival gauntlets read here as well as at STC |
 
-STC is biased against exactly the changes most likely to pay. It prices each percent of speed
-and each ply higher than a longer search does, so a change that trades speed for judgement, or
-pays deeper in the tree, can be level there and gain at length. ProbCut died twice at 8+0.08,
-E75 and E78, and passed at 30+0.3, E112. E128's input buckets and E156's line products won at
-equal nodes and read level at 8+0.08, E156 stopped at 862 games, and neither was played longer.
-syntaks led E102 by 50 at 8+0.08 and by 223 at 60+1.
+The screen exists because most changes lose, and a loser ends three times sooner at STC: a test
+that runs 27 hours at LTC runs 8 at STC, and one on a clear loser 2 to 3 hours rather than 6 to
+10. LTC still decides, because a change can pay more at length than STC shows: ProbCut from depth
+7 read +5.7 at 8+0.08 and +34.4 at 30+0.3, E112, a cut whose saving grows with every ply.
+
+From 2026-11-30 to 2026-12-05 every change that cost speed or touched the search started at LTC,
+on the reading that STC kills such changes. The cases behind that reading were tests stopped
+short, not tests STC decided: ProbCut from depth 7 was left at a 2000-game cap on +5.7 +/- 11.2
+(E75), and a change truly worth that passes a `[0, 5]` screen played on 97% of the time; E128's
+buckets (+2.4, +2.2) and E156's line products (+6.4) were stopped by hand. syntaks led E102 by 50 at 8+0.08 and by 223 at 60+1, which
+is why rival gauntlets read at length too.
+
+A change measured to pay more with depth, such as a cut whose saving grows each ply past where STC
+searches (E112's grew 7% a ply past depth 11), may screen on `[-5, 0]` instead of `[0, 5]`, so
+that one level at STC still reaches LTC, with `--verify ltc:0,5`. The measurement goes in its
+write-up; without one, a change screens on `[0, 5]`.
 
 A match at fixed nodes or depth measures judgement at equal effort and nothing about speed. It
 is a diagnostic, never a decision.
@@ -164,11 +183,22 @@ An SPRT ends at a bound and nowhere else. `tools/match.py` has no cap under `--s
 stopped at 2000 to 4000 games and read INCONCLUSIVE: E105 at +5.4, E108 at +6.9, E117 at +5.6,
 E159 at +6.5 and E174 at +5.8 were left there, which is just where a real gain of 5 sits.
 
-How long one takes on average, with the truth on a bound: about **10,500 games for `[0, 5]`**
-and 2,600 for `[0, 10]`. A pair's score varies by 0.050 at 8+0.08 and 0.043 at 30+0.3, so the
-rungs need about as many games as each other. Between the bounds a test takes up to half as long
-again, and far outside them much less. At LTC this machine plays about 350 games an hour, so a
-`[0, 5]` test there is a day or more. That is what the queue is for.
+How long a `[0, 5]` test takes on average, by the truth at its rung. A pair's score varies by
+0.050 at 8+0.08 and 0.043 at 30+0.3, so the rungs need about as many games as each other; this
+machine plays about 1,250 games an hour at STC and 350 at LTC, seven at a time. Simulated from
+those, 2026-12-05:
+
+| Truth | Passes | STC | LTC |
+|---|---|---|---|
+| -10 | 0% | 2,300 games, 2 h | 2,000 games, 6 h |
+| -5 | 0% | 3,800 games, 3 h | 3,300 games, 10 h |
+| 0 | 5% | 10,500 games, 8 h | 9,200 games, 27 h |
+| +2.5 | 50% | 17,100 games, 14 h | 14,900 games, 43 h |
+| +5 | 95% | 10,600 games, 8 h | 8,800 games, 26 h |
+| +10 | 100% | 3,800 games, 3 h | 3,400 games, 10 h |
+
+`[-5, 0]` is the same table moved down by 5. `[0, 10]` takes about 2,600 games at a bound and
+passes a change worth 5 half the time.
 
 Stopping is pausing. The match saves itself after every pair, so a pause, Ctrl+C, a kill or a
 reboot loses only the pairs being played, and `--resume` carries on. A paused test is not read,
@@ -184,8 +214,8 @@ biases the estimate upward.
 
 - A gain: `[0, 5]`. Not `[0, 10]`: a change worth 5 passes that only half the time.
 - A change meant to be neutral, such as a new hash or a removal: non-regression,
-  `--elo0 -5 --elo1 0`, at the rung that would decide the change. Not `[-20, 5]`, which passes a
-  change that loses 7 half the time.
+  `--elo0 -5 --elo1 0`, screened at STC and decided at LTC (`--verify ltc:-5,0`). Not `[-20, 5]`,
+  which passes a change that loses 7 half the time.
 - A removal is harmful only when a gain test of the removal passes.
 
 A failed test stands. Do not rerun it to get a pass; change the design, or drop it.
@@ -193,8 +223,18 @@ A failed test stands. Do not rerun it to get a pass; change the design, or drop 
 ### The queue
 
 `tools/matchq.py` plays queued matches one at a time, highest priority first, and keeps every
-game. A job waiting with higher priority stops the one playing once its pairs in flight end. A
-job paused, removed, or caught by a taken machine stops at once, and carries on later from its
+game. Jobs sit in groups, one to a line of work, so a session orders its own jobs without
+reordering anyone else's: a group's priority decides between groups, a job's within its group,
+and groups of one priority play in the order they were made. `pause`, `resume` and `priority`
+take a job's number or a group's name.
+
+An SPRT queued at STC is a screen. When it passes, the queue adds the same match at LTC on
+`[0, 5]`, to its group at its priority, on the next seed so the openings come in another order.
+`--verify` names other bounds or another rung, as `ltc:-5,0`, or `none` for a screen that is not
+on its way to a keep.
+
+A job waiting with higher standing stops the one playing once its pairs in flight end. A job or
+group paused, a job removed, or a machine taken stops it at once, and it carries on later from its
 last pair. The machine is taken while anything else runs that needs it or that a match beside
 it would spoil: another `tools/match.py`, a tune, datagen, perftdiff, a speed race, racetrack,
 or a fit or selftest. It counts as free again after three minutes clear, so a chain of runs keeps
@@ -228,13 +268,14 @@ repetition rule, so that is a tournament convention rather than a rule of the ga
 make TUNE=on EXE=yapper-tune
 python tools/tune.py --list
 python tools/tune.py --name lmr --params LmrBase,LmrDivisor --pairs 3000 --r-end 0.01 \
-    --tc ltc --book tests/books/6s_4ply.txt
+    --tc ltc --book tests/books/6s_4ply_12k.txt
 python tools/tune.py --name lmr --report
 ```
 
 Tune at the rung that decides, LTC, and never at VSTC: what a search wants at a few plies is not
 what it wants at fifteen, and the clock's tunables least of all. 3000 pairs at LTC take about 17
-hours on every core.
+hours on every core. Its candidate is the one SPRT that skips the STC screen: values tuned at
+length can lose at STC and still be right.
 
 Every number the search plays by is in `src/tune.h`, one line each with its default and range.
 A normal build folds them as constants; `make TUNE=on` makes each a TEI spin option, so one

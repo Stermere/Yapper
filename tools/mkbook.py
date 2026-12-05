@@ -3,6 +3,7 @@ mkbook.py - build an opening book of four-ply positions the engine sees as typic
 
     python tools/mkbook.py --size 6 --halfkomi 4 --out tests/books/6s_4ply.txt
     python tools/mkbook.py --size 3 --plies 2 --out tests/books/3s_2ply.txt
+    python tools/mkbook.py --size 6 --count 12000 --out tests/books/6s_4ply_12k.txt
 
 An opening is only fair if it does not hand one side the game, and match.py plays each one
 with both colours, so what is left of any bias cancels. The filter is the engine's own
@@ -79,6 +80,7 @@ def main() -> int:
     parser.add_argument("--sample", type=int, default=3, help="openings tried per one kept")
     parser.add_argument("--seed", type=int, default=20261031)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--scores", help="write every opening tried here, with its score")
     args = parser.parse_args()
 
     rng = random.Random(args.seed)
@@ -108,6 +110,9 @@ def main() -> int:
     count = min(args.count, len(candidates))
     scored = {opening: search_score(engine, opening, args.depth) for opening in candidates}
     engine.close()
+    if args.scores:
+        Path(args.scores).write_text(
+            "".join(f"{score} {opening}\n" for opening, score in scored.items()), newline="\n")
 
     # The engine's opinion of an even position drifts with komi and with the evaluation, so
     # a fixed window around zero can reject nearly everything. The median follows it.

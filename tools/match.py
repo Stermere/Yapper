@@ -582,9 +582,9 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--size", type=int, default=6)
     parser.add_argument("--halfkomi", type=int, default=4,
                         help="default 4: two komi on 6x6 is where top engines are compared")
-    parser.add_argument("--tc", default="ltc",
+    parser.add_argument("--tc", default="stc",
                         help="base+increment in seconds, or a rung of docs/TESTING.md: vstc "
-                             "2+0.02, stc 8+0.08, ltc 30+0.3 (the default), vltc 120+1.2")
+                             "2+0.02, stc 8+0.08 (the default), ltc 30+0.3, vltc 120+1.2")
     parser.add_argument("--dev-nodes", type=int, default=0, help="a fixed nodes limit, per move")
     parser.add_argument("--base-nodes", type=int, default=0)
     parser.add_argument("--dev-depth", type=int, default=0, help="a fixed depth limit, per move")
@@ -652,6 +652,10 @@ def pause_request(path: Path) -> str | None:
     return "now" if text == "now" else "drain"
 
 
+def has_flag(argv: list[str], flag: str) -> bool:
+    return any(a == flag or a.startswith(flag + "=") for a in argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = make_parser()
     given = sys.argv[1:] if argv is None else list(argv)
@@ -674,7 +678,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{status_path.stem} is decided already: {saved['verdict']}")
             return 0
         if args.base is None:
-            effective = saved["resume"]["argv"] + effective
+            old = saved["resume"]["argv"]
+            if not has_flag(old, "--tc"):
+                old = ["--tc", "ltc"] + old  # saved while ltc was the default
+            effective = old + effective
             args = parser.parse_args(effective)
             args.resume = True
     elif saved and saved.get("resume") and not saved.get("finished"):
@@ -683,6 +690,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.base is None:
         parser.error("--base is required")
+    if not has_flag(effective, "--tc"):
+        # Saved with its clock, so a resume never leans on a default that may change.
+        effective += ["--tc", args.tc]
 
     args.rung = args.tc.lower() if args.tc.lower() in LADDER else None
     if args.rung:
