@@ -178,6 +178,7 @@ pass.
 | `tools/ptnlink.py` | a ptn.ninja link for a game |
 | `tools/play.py` | play the engine in a terminal |
 | `tools/playtakbot.py` | the engine plays on playtak.com: seeks, plays, seeks again; unrated unless `--rated` |
+| `tools/playtaktest.py` | playtakbot against a local stand-in for PlayTak's server: drops, rejoins, refused moves, filtered seeks; `--live` adds one private game on playtak.com |
 | `tools/speedcmp.py` | race move generation against the baselines |
 | `tools/gamestats.py` | how a match went, side by side, from its PTN |
 | `tools/datagen.py` | self-play for training, on every core; pauses and carries on, alone or as a plan of runs |
