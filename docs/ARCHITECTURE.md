@@ -115,19 +115,23 @@ killers are tried
 before a move list exists, because most nodes cut on one of them. The rest go by history of the
 whole move, so each spread a stack can make keeps its own; a second history, of what answered the
 move before, measured neutral beside the prior and went, E65. On top of that goes a prior. From
-depth 4, `PriorDepth`, it is `policy.c`'s, a small network fitted by `yapper policyfit` to the moves the search
-chose in self-play. A move's features, all read the same under the board's symmetries and from
-either side, say what a placement touches and leaves for the roads, how many placements each
-side's best road through its square still needs, what a spread takes, covers and gives up, and how
-either answers the last two moves. Each indexes a row of 16 lanes, summed onto the units' biases:
-15 are clipped units weighed into the prior and the last is linear, E52. Features of the position
-alone, square classes and lines of road stones fitted a little better and played the same, and
-went in E65. A node scores its moves at once, so what they share, a
-placement's square, a spread's source and carry and the squares it lands on, is summed once.
-History is cut back at the start of every search, to three quarters by `HistoryKeep`, so the prior
-leads until the search has evidence of its own, which pays only with the network prior, E52. A node
-nearer the leaves cannot pay for scoring every move that way, E100, and there the prior is set by
-hand: a flat or capstone that leaves
+depth 4, `PriorDepth`, it is `prior.c`'s, a network fitted to the moves the search
+chose in self-play, which reads the position once and scores every move from that, E185. Every
+square gets a vector, a sum of rows for what stands on each square of the 3x3 window around it and
+for the board's whole facts. The whole board gets one from those, squeezed to a few units a square
+and put through a layer with a row for each of the last two moves, and it is sent back into every
+square. A move is then a few short dot products: its own row against the whole board's vector, and
+a row for what it does at each square it touches against that square's. So a list costs one
+reading of the position whatever its moves are, in integers throughout, and it names the search's
+move half again as often as the prior before it, which scored each move from features of its own
+and had no more to give: E52, E184. The position is turned to one orientation before it is read,
+the mean taken where turns tie, so that a position and its mirror images read alike to the last
+bit, and selftest holds that. Each size has weights of its own, `nets/prior<N>.bin`, already the
+integers played with. History is cut back at the start of every search, to three quarters by
+`HistoryKeep`, so the prior leads until the search has evidence of its own, which pays only with a
+network prior, E52. A node nearer the leaves cannot pay for reading the position that way, E100,
+and there, as on any board the prior has no weights for, the order is set by hand: a flat or
+capstone that leaves
 a road to finish next move, one on a square where the other side would leave one, and a spread by
 the tops it takes less those it gives up, read off the stack's bits, E50.
 

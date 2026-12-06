@@ -388,7 +388,7 @@ bool data_replay(const char *path, DataVisitor visit, void *context) {
         printf("cannot read %s\n", path);
         return false;
     }
-    /* A thread each: policyfit reads its files on every core. */
+    /* A thread each: a reader may take its files on every core. */
     static _Thread_local char buffer[1 << 20];
     setvbuf(in, buffer, _IOFBF, sizeof(buffer));
 

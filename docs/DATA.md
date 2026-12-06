@@ -107,7 +107,7 @@ run, and readers stop at the last whole game.
 ## Reading it
 
 In C, `data_replay()` calls a function with every position of a file, its game and its ply. That
-function is the seam: `policyfit.c` is one such reader. `nntrain.c` keeps the files' bytes in
+function is the seam for any reader. `nntrain.c` keeps the files' bytes in
 memory and replays their games itself, a block at a time. Moves off a disk go through
 `movegen_is_legal()` like any other unproven move.
 
@@ -335,29 +335,64 @@ path, every two seconds, and
 `tools/progress.py` shows it with the matches; `--status file` writes it elsewhere. `datagen.py`
 does the same for a run of self-play. Nothing in either file feeds the fit or the games.
 
-## Fitting the move prior
+## The move prior's weights
 
-The search's prior over moves, `policy.c`, is fitted on the same games, aimed at the move each
-scored ply played, which is the search's own choice:
+The search's prior over moves, `prior.c`, is fitted on the same games, aimed at the move each
+scored ply played, which is the search's own choice. `nets/prior<N>.bin` holds it for an N x N
+board as the integers the engine plays with, so that `prior.c` rounds nothing and what was checked
+is what plays. Every size has the same shape, 64 wide, and its own weights, since every move of a
+board has a row and the layer reads every square. The arrays are named for the size, `Prior6Stack`
+and so on:
 
-```sh
-yapper policyfit nets/policy.bin 8 4 16 external/data/gen10/6s/*.ydg external/data/gen11/6s/*.ydg
-make
-```
+| Array | Values | What it is |
+|---|---|---|
+| `Stack` | 2,299 x 9 x 64, 16 bits | what a stack adds to a square's sums, by where it lies in that square's 3x3 window; at 256 to 1 |
+| `Mark` | 4 x 9 x 64 | the same for a square where either side's placement ends a road, and for the squares of the last two moves |
+| `Base` | 9 x 64 | a square's sums on an empty board, by which cells of its window are on the board |
+| `Fact` | facts x 64 | a row for each whole fact: each side's reserves and capstones, the flat lead from -20 to 20, komi from -4 to 4 |
+| `Squeeze`, `SqueezeBias` | 8 x 64, and 8 of 32 bits | a square's vector to the 8 units the whole board's layer reads |
+| `Layer`, `LayerBias` | 64 x inputs in 8 bits at 64 to 1, and 64 | the whole board's layer: 8 units a square, padded with nothing to a multiple of 32 |
+| `Before` | 2 x (moves + 1) x 64 | a row of the whole board's vector for the last move and for the one before, the last of each for none |
+| `Back`, `BackShift` | 64 x 64 in 8 bits, and 64 | the whole board's vector back into a square's sums |
+| `Move`, `MoveBias`, `MoveShift` | moves x 64 in 8 bits, and one each | every move's own row against the whole board's vector, and its bias in 256ths of a nat |
+| `Role`, `RoleShift` | roles x 7 x 64 in 8 bits, and one each | what a move does to a square, by what tops the square, against the square's vector |
+| `Source`, `SourceShift` | sources x 64 in 8 bits, and one each | a spread's landing as its source square reads it |
+| `Turn` | N^2 + 2 of 64 bits, low word first | the weights of the sum that picks the orientation a position is read in |
 
-The arguments are the output, the one-in-N games to fit on, the epochs and the threads, then the
-games; `--seed n` and `--rate r` (0.003) are optional. One game in 16 is held out, and a quarter of
-those are scored. Every thread reads its share of the files into memory first: the command above
-fits 2.25M positions on 6.7 GB of features, about a minute on 16 threads. It ends by
-scoring the held-out games with the engine's own `policy_logits()` on the rounded weights, which
-must match the last epoch. Files go to threads by their place in the list, so a fit repeats to the
-byte for the same seed and thread count: the staged network is this command's, seed 0, and a
-refit writes the same bytes, E65. A `policy.bin` written for another set of features is
-ignored and the prior is flat, so after changing the features, build, fit and build again.
+| Size | Moves | Facts | Inputs | Roles | Sources |
+|---|---|---|---|---|---|
+| 3x3 | 135 | 74 | 96 | 39 | 48 |
+| 4x4 | 496 | 84 | 128 | 51 | 96 |
+| 5x5 | 1,575 | 98 | 224 | 63 | 160 |
+| 6x6 | 4,572 | 116 | 288 | 75 | 240 |
+| 7x7 | 12,495 | 138 | 416 | 87 | 336 |
+| 8x8 | 32,704 | 158 | 512 | 99 | 448 |
+
+What a move does to a square is a placement by its stone, a spread at its source by direction and
+stones carried, and at each landing by direction, stones dropped and whether it is the last: 3 +
+12N. A landing as its source reads it is by direction, which hop, stones dropped and whether it is
+the last: 8N(N - 1), past 255 from 7x7, so nothing that holds one may be a byte.
+
+A row in 8 bits is at 2 to the power of its shift to a weight of 1, the largest that holds its
+largest weight, and is written 16 bits wide, the narrowest a file has. The moves are numbered
+placements first, square by square from a1 along the rank, a flat, a wall and a capstone each;
+then the spreads, by square, by direction north, east, south and west, and by the pattern of their
+drops as `move_spread()` takes it.
+
+The fitter is not in the repository. E185's was a lab in PyTorch under `external/`: it reads the
+games through the engine's own board and move generator, fits in floating point with a random
+symmetry a batch, and turns the fit into these integers as the 6x6 prototype that was played did,
+byte for byte on 6x6. On each size's held-out positions the engine names the game's move within
+0.12 of a point of the fit's floats from 4x4 to 8x8 (E191, E193); on 3x3 1.9 below, where the fit's
+squeeze passes the 7 bits it is read in. `TODO(engine)`: a fitter here, as `nntrain` is for the
+evaluation, before the prior is next refitted. Selftest holds what a file
+cannot break silently: every move's prior the same on a position's eight turns and with the
+colours exchanged, and the same alone as in a list.
 
 ## Network files
 
-The networks are `nets/net3.bin` to `nets/net8.bin` and the prior's `nets/policy.bin`, kept in git
+The networks are `nets/net3.bin` to `nets/net8.bin` and the priors' `nets/prior3.bin` to
+`nets/prior8.bin`, kept in git
 LFS, so a clone needs `git lfs pull` before it builds. The build turns each into a header under
 `build/nets/` with `src/netembed.c`, which it compiles for the host, and the engine includes those,
 so a binary carries its networks and reads no file to play. A file that is still an LFS pointer, or
@@ -375,11 +410,11 @@ and then, for each array:
 
 | Bytes | Field |
 |---|---|
-| 32 | its name, NUL-padded: the C name the engine is built with, `Net6Filters`, `PolicyNetRows` |
+| 32 | its name, NUL-padded: the C name the engine is built with, `Net6Filters`, `Prior6Stack` |
 | 4 | bytes a value: 2 or 4, signed |
 | 4 | how many values |
 | 2 or 4 each | the values |
 
 Nothing follows the last array. The format knows no shape: the names and counts are the trainer's,
-the engine checks the counts when it is built, so a new shape needs no new version. `nntrain` and
-`policyfit` write these through `src/netfile.c`.
+the engine checks the counts when it is built, so a new shape needs no new version. `nntrain`
+writes these through `src/netfile.c`, and the prior's file is written the same way.

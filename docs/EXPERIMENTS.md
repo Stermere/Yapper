@@ -229,13 +229,17 @@ in its entry.
 | E178 | master's 6x6 fit over 32 epochs for 16 | Not kept | network |
 | E179 | groundwork for gen 19: the cost of 5,000 nodes, a tune that bought time, rare stacks | Measurement | data, tuning |
 | E184 | a score for every move, and the prior fitted towards them | Not kept | prior, data |
-| E186 | would a better book shorten an SPRT? | Kept in part | harness |
+| E185 | a prior that reads the position once, designed from nothing | Kept | prior |
+| E186 | would a better book shorten an SPRT? | Kept | harness |
 | E187 | the queue pruned, and its short tests begun again on the new book | Stopped | harness, search |
+| E191 | a prior for every size | Kept | prior |
+| E192 | the new prior made cheaper with nothing changed | Not kept | prior, speed |
+| E193 | 8x8's prior | Kept | prior |
 
 Numbers with no entry of their own: E1 to E3 are rows of the harness table below; E118 is
 described inside E117; E175 (the long-control SPSA run), E176, E180, E181, E182 and E183 were
 under test when this log was compacted, and E187 lists where they stand; E63, E64, E99, E153,
-E163, E165 and E185 have no write-up. E85 was written up before E84.
+E163 and E165 have no write-up. E85 was written up before E84.
 
 ## Speed
 
@@ -4020,10 +4024,11 @@ it. Not tried. Work in `external/build/e184`.
 
 ## E186: would a better book shorten an SPRT?
 
-**Verdict:** Kept in part, a longer book by the same rule, `6s_4ply_12k.txt`, for new tests, since
-a repeated opening's pair scores in one match correlated +0.114 +/- 0.013 at 30+0.3 on the
-1,000-opening book; a book picked by balance or for fewer draws was not shown to shorten a test,
-and a check was queued. **Area:** harness.
+**Verdict:** Kept, a longer book by the same rule, `6s_4ply_12k.txt`, now the book of every
+self-play test, since a repeated opening's pair scores in one match correlated +0.114 +/- 0.013 at
+30+0.3 on the 1,000-opening book; a book picked by balance or for fewer draws was not shown to
+shorten a test, and the lopsided book queued to check it was dropped by the user before it
+finished. **Area:** harness.
 
 The user's idea, from chess, whose self-play draws nine games in ten on even openings: testing on
 slightly lopsided ones cuts its tests by a large factor. Here 56% of games are drawn at 30+0.3 and
@@ -4056,9 +4061,16 @@ drawn fifth varied 13% less, which would be a test 13% to 19% shorter, the most 
 lowest at 0.72 of the book's worth; at 30+0.3 the variance did not fall, and a three-result model
 put 5% between best and worst.
 
-**The check** was queued as #17 and #18: HEAD then against E112, 2,000 games each at 30+0.3, on
-`6s_4ply_12k.txt` and on `6s_lopsided.txt` (12,084 openings scored between 100 and 250 either way);
-a book earns the place only by a lead of 20% or more. **Stopping decided games** at 5 flats or more
+**The check** was queued as two matches of HEAD then against E112, 2,000 games each, one on
+`6s_4ply_12k.txt` and one on `6s_lopsided.txt` (12,084 openings scored between 100 and 250 either
+way); a book would have earned the place only by a lead of 20% or more. Begun at 30+0.3, both moved
+to 8+0.08 with the queue's other long tests, the games played there set aside. The user dropped the
+lopsided book as not worth the games: its match left the queue at 166 games, not read, and the book
+was deleted. The user ended the even book's match at 522 games as enough to settle on the book:
++255 -74 =193, **+125.7 +/- 22.8**, pairs [6, 19, 77, 106, 53], 37% drawn, a pair's score 0.730
++/- 0.070 standard deviations off level (`bookcheck.py`), no opening played twice. With its other
+half gone it compares no books; it shows the new book giving a clear result on 261 fresh openings,
+and the case for the book rests on the repeats above. **Stopping decided games** at 5 flats or more
 for four moves a side saves 7.5% of the time and is wrong in 0.7% of the games it stops (at 3
 flats, 18% and 8%), on 9,558 games: not worth a rule.
 
@@ -4092,6 +4104,193 @@ started and only changed book; E175's candidate, then held at 4,760 games and +3
 neither short nor going nowhere and stayed on the old book. This was the one exception to a
 stopped test never being started again: the book changed under every test at once, and the line
 was drawn by length alone (`external/analysis/book1204/requeue.py`).
+
+## E185: a prior that reads the position once, designed from nothing
+
+**Verdict:** Kept, in place of policy.c: the build that ships passed its screen against master,
+**+12.5 +/- 8.0** over 3,126 games at 8+0.08, [0, 5]. Far more accurate, and stronger at equal
+nodes, +16.7 +/- 16.3 over 1,000 games at 100,000 nodes a move and +20.3 +/- 19.4 over 600 at
+400,000. No test at 30+0.3 was queued for it; there the 5-epoch fit stood at +5.3 +/- 8.5 after
+2,112 games of a test waiting in the queue, its first, plainer form at +13.1 +/- 11.4 after 1,384.
+**Area:** prior.
+
+E184 left policy.c's features as the limit, and the user asked for the prior to be designed again
+with nothing kept: read the position once, and score every legal move from that. A lab in PyTorch
+(`external/build/e185`: `pxport.c` writes positions with their legal moves as numbers into a table
+of all 4,572 moves of a 6x6 board, `prior_lab.py` fits shapes on the card) read every shape on
+E184's 13,930 held-out positions, where policy.c names the game's move 20.78% of the time, puts
+the best-scored move first 24.18% and in its first eight 70.32%, and has a first move that loses
+outright 15.66%.
+
+One vector for the whole board with a row a move, the cheap shape first proposed, read 8% to 17%
+by the first of those: a move has to see what stands on and around its own squares. What works is
+one layer in which a square's vector is a sum of rows for what stands on each square of its 3x3
+window, clipped, each move then scored from the vectors at the squares it touches against a row
+for what it does there, plus the whole board's vector against a row of the move's own: 26.98%,
+30.39%, 79.46% and 10.25% on 5.3M positions, with nothing gained from a wider window and 0.7 of a
+point from policy.c's road facts, less than they cost. What is free where it plays added more: a
+row for each whole stack, a spread's source read against each landing, local rows by what tops the
+square, the board's vector sent back into every square. That shape drawn towards a six-block
+teacher (37.75%, 41.45%, 90.65% and 4.31% itself, far too dear to play) on 21M positions is the
+candidate, **30.37%, 34.07%, 84.14% and 7.82%**. Fitting turned to one orientation lost 1.2 points,
+a smaller squeeze and local read lost one, and 96 wide for 64 gained 0.7 for a list a sixth dearer.
+
+In the engine's integers (`p2gen.c`, within a tenth of a point of the lab on the yardstick) the
+candidate's list is 0.94 of policy.c's in a timing loop and 1.30 inside a search, 12.2% of its
+time for 9.9%. Timed part by part there, reading the position costs what it does in the loop and
+a move's dot products 16.7 cycles each for 9.3, the mix of moves being the same: some 80 nodes
+pass between lists, so a list starts with none of its rows in the cache, and asking ahead for the
+moves' rows moved the waiting without shortening it. What held: dot products eight at a time,
+8-bit weights at a scale a row, no cache of the parts, the stacks read once, and each square's sum
+built and clipped in one pass. The stacks' own rows do not fit 8 bits. Turned to one
+canonical orientation before it is read, with the mean taken where turns tie, every move's prior
+is the same on a position and its mirror images: 0 of 938,455 differed on real games played again
+turned, where 936,243 did as fitted, and turned against unturned was level in play. Bench 847,691,
+the same with no CPU assumed; 880,653 with the prior switched back.
+
+At 100,000 nodes a move the first form beat policy.c by +23.0 +/- 15.5 and the candidate beat the
+first form by +16.7 +/- 17.0, 1,000 games each; at 400,000 the candidate beat policy.c by +20.3
++/- 19.4 over 600, so the gain does not shrink as the search grows, and what the clock can take
+back is a list's cost, some 3% of the search's speed. Read from depth 3 for 4 the first form gained
++17.0 +/- 16.3 at equal nodes and was losing at 8+0.08, -10.8 +/- 13.6 after 1,062 games when
+stopped: its lists still decide where it can be read, as in E100. Weights of 3 and 8 for 5 were
+level and worse. Move-count pruning from a base of 9 and 18 for 13 and 26 gained +16.7 +/- 16.6 at
+equal nodes with the new prior and +8.3 +/- 16.3 with policy.c: a test of its own.
+
+Counted inside searches as E113 counted policy.c, the new prior's probability says much more of a
+move after the first: the reduced moves it gives 10% or more are 5% of the reduced and 36% of
+those that beat alpha in full, for policy.c's 22%; those under 1% are 53% and 8.5%, for 42% and
+13%; and move-count pruning drops half as many moves that would have beaten alpha. Switches that
+read the probability for the reductions and the pruning are built, off by default, and queued as
+E188 to E190 in place of the tests of policy.c's probabilities.
+
+The shape is not short of data: 85M positions for the candidate's 21M, at the same count of steps,
+read level on the yardstick (30.67% and 30.65%) and a little behind on every loss, and both gained
+0.3 of a point on the candidate by their steps alone. Nor are match games a better target: the
+candidate reads the moves of 36,023 games played at 30+0.3, searched to depth 17 on average, as it
+reads datagen's (30.39% for 30.71%), and fitted on with them it moves half a point their way and
+gives a third of one back on datagen's. What is left for accuracy at this size is width.
+
+In `src/` it is `prior.c`, its weights the integers of `nets/prior6.bin`, and `policy.c`,
+`policyfit` and `nets/policy.bin` are gone. The weights staged are the candidate's recipe fitted
+for 8 epochs, at the user's word: it played the candidate +12.5 +/- 16.1 over 1,000 games at
+100,000 nodes, and every match against master above was the candidate's, so the build that ships
+had a test of its own: at 8+0.08 against master (880653), 6s_4ply_12k, it passed [0, 5] at 3,126
+games, +790 -678 =1,658, **+12.5 +/- 8.0**, pairs [65, 341, 665, 401, 91], LLR 2.95, no game lost
+on time. `prior.c` is the scratch code that played, node
+for node: with either fit's weights, on the bench's 6x6 positions and on 110 positions to depth 13
+(43,108,384 nodes with the staged ones). Selftest holds every move's prior the same under the
+board's eight turns and with the colours exchanged. Bench 871,561, the same from the release,
+tune, generic and debug builds; the other sizes order their moves by hand until theirs are
+fitted, which was begun the same day. Full write-up in `external/experiments/E185.md`.
+
+## E191: a prior for every size
+
+**Verdict:** Kept: each size from 3x3 to 7x7 has the new prior, fitted on its own games, where
+it had none since E185; level with the old prior at 2+0.02 on every size it could be told on, 500
+games each. 8x8's fit was paused a seventh of the way. **Area:** prior.
+
+E185's prior is 6x6's: every move of a board has a row and its layer reads every square. The same
+shape was fitted for each other size on gen 18's games of that size, about 21M positions each, one
+ply in two, 8 epochs, no teacher. On held-out positions the fits name the game's move 70.2% of the
+time on 3x3, 46.1% on 4x4, 35.5% on 5x5 and 27.9% on 7x7. `prior.c` holds a set of weights a size,
+`nets/prior<N>.bin`, and builds the tables of the size in play only, beside the value network's,
+before a search; the code that reads a position is compiled once a size. A converter from the
+lab's fit writes the committed `nets/prior6.bin` byte for byte. On exactly the fits' own held-out
+positions the engine names the game's move within 0.12 of a point of their floats from 4x4 to 7x7,
+and 1.9 below on 3x3, where 2.2% of the squeeze's units pass the 7 bits the engine reads them in.
+
+Checking the ports found a bug: a spread's landing is read by its source through a role that 7x7
+numbers to 335 and 8x8 to 447, and it was held in a byte. Westward spreads of two hops and more on
+7x7 read the wrong rows, and the engine's logits stood a median 2.8 nats from the fit's at a
+position's worst move; held in 16 bits, 0.32, as on 5x5.
+
+Against the old prior (master 880653, policy.c on every size) at 2+0.02, half komi 4, 500 games:
+4x4 +0.7 +/- 10.1 (353 drawn), 5x5 -9.7 +/- 18.3, 7x7 -13.2 +/- 26.4 with the fix (+22.3 +/- 28.6
+without it). On 3x3 every pair split one game each, its result set by the opening. Bench 932392,
+the same from the release, tune, generic and debug builds; the eight 6x6 positions unchanged.
+Full write-up in `external/experiments/E191.md`.
+
+## E192: the new prior made cheaper with nothing changed
+
+**Verdict:** None kept: eight rewrites of the prior that leave every logit as it was, none of them
+cheaper in a search; a list stays 1.36 of policy.c's. **Area:** prior, speed.
+
+The user asked for 6x6's list to cost about what policy.c's did. Timed inside real searches (12
+positions at a million nodes, each build pinned to one core at high priority, builds interleaved
+round by round), a list of E191's prior cost 13,100 cycles for policy.c's 9,600, 12.3% of the
+search for 9.5%. Every rewrite gave the same logits as the build it came from, on 20,000 held-out
+positions of every size and to the node on 110 positions to depth 13. Leaving empty cells out of
+a square's sums, the second clip in one saturating add and a byte pack, and no clearing of the
+squares the marks miss each cut its own part by 130 to 320 cycles, and together left the total
+level, 13,166 for 13,108. A move's row on a line of its own with its facts coded in 16 bytes, a
+move's number worked out from its bits, and the parts' dot products queued and taken eight or four
+at a time were each 1,000 to 4,000 cycles dearer; asking early for a stack's rows or for the next
+eight moves' was level or dearer. No list in these searches had tied turns, and 31% of the layer's
+inputs are zero, too few for skipping them to pay. What the list costs is set by what these leave
+alone, the stack table's 2.6 MB and the moves' 439 KB, read cold. A cheaper list needs a cheaper
+prior, a narrower trunk or a squeeze or stem in 8 bits, each a fit and a test of its own; the
+difference is some 3% of the search's speed against E185's +17 at equal nodes. Full write-up in
+`external/experiments/E192.md`.
+
+## E193: 8x8's prior
+
+**Verdict:** Kept: 8x8 has the new prior, E191's last size; level with the old prior at 8+0.08
+over 500 games. **Area:** prior.
+
+E191's recipe on gen 18's 8x8 games, 21.1M positions, 8 epochs, carried on from where the user had
+paused it. Held out it names the game's move 25.4% of the time and has it among its first 8 74.1%;
+the engine, on exactly those 1,402,050 positions, 25.3% and 74.0%, as close as 4x4 to 7x7. The
+file is 15.7 MB, 32,704 moves and 448 sources, none of its weights past 8 bits. At the start of a
+game it searches some 5% slower than the old prior. Against the old prior (master 880653) at
+8+0.08, since engines flag on 8x8 at 2+0.02, half komi 4, `8s_4ply.txt`: **+11.1 +/- 25.6** over
+500 games, no game lost on time. Selftest now checks 8x8's prior too, 661,782,674 checks; bench
+932392, the same from the release, tune, generic and debug builds. Full write-up in
+`external/experiments/E193.md`.
+
+## E194: gen 19's pilot, five ways to make data fitted on equal machine time
+
+**Verdict:** In progress. Held out, 10,000 and 5,000 nodes a move fit level on equal server-hours
+and both beat 20,000; the kinds cost nothing; neither change to the random move helped. SPRTs #44
+to #49 queued. **Area:** data.
+
+E179's pilot ran on 8 CPX62 from 2026-12-04 01:07 to 12-06 02:42, about 389 billed server-hours: 79
+rounds a box, the five arms in turn, then 9 rounds of E179's kinds at 10,000. It made 52,066,432
+games and 3,462,667,006 scored positions, every file checked at home and on the storage box.
+E123's values played every arm, on the datagen tree with `--second` (bench 716578).
+
+Each arm's whole rounds were taken up to 58.3 server-hours, the least any arm took, timed from the
+boxes' own file times. Each was fitted from scratch on master's 6x6 recipe (E134's: 16 epochs,
+decay 0.01, smooth 4, seed 0) by a4b785c's trainer. Losses against results on held-out games no
+fit saw (lower is better): gens 16 and 17's normal games (9.43M positions), the 20,000 and 5,000
+arms' and the kinds':
+
+| Fit | Data | Positions | Gens 16-17 | 20k | 5k | Kinds |
+|---|---|---|---|---|---|---|
+| master | gens 16-17 with kinds (E143) | 1,357M | 0.4394 | 0.4516 | 0.4783 | 0.4949 |
+| a20 | 20,000, 58.5 h | 185M | 0.4409 | 0.4526 | 0.4826 | 0.5132 |
+| a10 | 10,000, 58.3 h | 436M | **0.4390** | 0.4509 | 0.4790 | 0.5010 |
+| a5 | 5,000, 58.3 h | 1,079M | 0.4391 | 0.4513 | **0.4773** | 0.4943 |
+| a10n | 10,000, no random move, 58.3 h | 465M | 0.4396 | 0.4516 | 0.4794 | 0.5028 |
+| a10s | 10,000, second choice, 58.0 h | 411M | 0.4392 | 0.4513 | 0.4794 | 0.5023 |
+| a10kinds | a10 with 22.5% of its hours on kinds | 438M | 0.4391 | 0.4509 | 0.4789 | **0.4902** |
+| a5p | 5,000, a20's bytes, 10.2 h | 186M | 0.4434 | 0.4559 | 0.4816 | 0.5121 |
+
+**Budget.** The same time buys 2.4 times 20,000's positions at 10,000 and 5.8 times at 5,000, and
+both are 0.0018 ahead of 20,000 on gens 16 and 17. Against the 20,000 arm's own scores a5 is
+nearer than a20 is (0.4850 to 0.4884). At equal positions a 5,000 label costs 0.0025 (a5p against
+a20), which 5.8 times the positions more than bought back here. Not measured is how that trade
+moves at ten billion positions: the label's cost stays while more positions return less.
+
+**Kinds and the random move.** a10kinds is level with a10 on every normal yardstick and 0.0108
+better on the kinds, E134 again; a5 was 0.0067 better there with no kind rounds at all. No random
+move (6% more positions) and the second choice in its place were 0.0005 and 0.0002 behind a10 on
+gens 16 and 17, inside the spread of one recipe's fits.
+
+One fit a recipe, so each SPRT measures two fits: #44 a10 against a20, #45 a5 against a10, #46 a5
+against a20, #47 a10kinds against a10, #48 a10s and #49 a10n against a10, at STC [0, 5] alone:
+on the user's word, an LTC test of each would take too long. nntrain took 2.8 GB plus 1.74 GB a GB of games; a5's 7.8 GB came to 17.0 GB, about
+all this machine has beside the desktop. Full write-up in `external/experiments/E194.md`.
 
 ## Mistakes worth not repeating
 

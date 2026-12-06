@@ -13,7 +13,7 @@
 #include "../movegen.h"
 #include "../nn.h"
 #include "../notation.h"
-#include "../policy.h"
+#include "../prior.h"
 #include "../search.h"
 
 static int Failures;
@@ -268,12 +268,6 @@ static void check_eval(const Board *b) {
     }
 }
 
-/* Mostly spreads once there are any, or the stacks that make the rules hard never form. */
-static int compare_ints(const void *a, const void *b) {
-    const int x = *(const int *)a, y = *(const int *)b;
-    return (x > y) - (x < y);
-}
-
 /* `m` on the board board_transformed() makes, its square and direction turned the same way. */
 static Move move_transformed(Move m, int size, int transform) {
     if (m == MOVE_NONE) {
@@ -298,43 +292,41 @@ static Move move_transformed(Move m, int size, int transform) {
     return move_spread(rank * 8 + file, (Direction)dir, move_pattern(m));
 }
 
-/* The prior of every move of the position, sorted, which a turned or recoloured board must give
- * back unchanged without anything having to say which move became which. Scoring a node's moves
- * at once must give what scoring each alone does. */
-static int sorted_priors(const Board *b, Move prev, Move prev2, int *out) {
-    static Move list[MAX_MOVES];
-    const int count = movegen_all(b, list);
-    u64 ends[4], their_ends[4];
-    board_road_ends(b, board_stm(b), ends);
-    board_road_ends(b, !board_stm(b), their_ends);
-    PolicyContext ctx;
-    policy_context(b, ends, their_ends, prev, prev2, &ctx);
-    static i32 batch[MAX_MOVES];
-    policy_logits(b, &ctx, list, count, batch);
-    for (int i = 0; i < count; i++) {
-        out[i] = policy_logit(b, &ctx, list[i]);
-        CHECK(out[i] == batch[i], "a node's priors at once differ from one by one");
+/* The prior of every move, which a turned board must give back move for move, and a board with
+ * the colours exchanged unchanged: a search that read a mirror image differently would differ on
+ * it, and nothing else would show. Nor may a move's prior depend on what is scored beside it,
+ * the moves being taken eight at a time. `prev` and `prev2` are the moves that led here. */
+static void check_prior(const Board *b, Move prev, Move prev2) {
+    if (!prior_ready(b->size)) {
+        return;
     }
-    qsort(out, (size_t)count, sizeof(int), compare_ints);
-    return count;
-}
-
-/* `prev` and `prev2` are the moves that led here, turned with the board. */
-static void check_policy(const Board *b, Move prev, Move prev2) {
-    static int base[MAX_MOVES], other[MAX_MOVES];
+    static Move list[MAX_MOVES], turned_list[MAX_MOVES];
+    static i32 base[MAX_MOVES], other[MAX_MOVES];
     char tps[TPS_BUFFER];
     show(b, tps, sizeof(tps));
-    const int count = sorted_priors(b, prev, prev2, base);
+    const int count = movegen_all(b, list);
+    prior_logits(b, prev, prev2, list, count, base);
+    for (int i = 0; i < 4 && count > 0; i++) {
+        const int at = (int)(rng() % (u64)count);
+        i32 alone;
+        prior_logits(b, prev, prev2, &list[at], 1, &alone);
+        CHECK(alone == base[at], "a move's prior alone differs from its prior in the list: %s",
+              tps);
+    }
     Board turned;
     for (int transform = 1; transform < 8 + (b->halfkomi == 0); transform++) {
         board_transformed(b, &turned, transform & 7, transform == 8);
-        const int n = sorted_priors(&turned, move_transformed(prev, b->size, transform & 7),
-                                    move_transformed(prev2, b->size, transform & 7), other);
-        CHECK(n == count && memcmp(base, other, sizeof(int) * (size_t)count) == 0,
+        for (int i = 0; i < count; i++) {
+            turned_list[i] = move_transformed(list[i], b->size, transform & 7);
+        }
+        prior_logits(&turned, move_transformed(prev, b->size, transform & 7),
+                     move_transformed(prev2, b->size, transform & 7), turned_list, count, other);
+        CHECK(memcmp(base, other, sizeof(i32) * (size_t)count) == 0,
               "transform %d changed the move priors: %s", transform, tps);
     }
 }
 
+/* Mostly spreads once there are any, or the stacks that make the rules hard never form. */
 static Move pick_move(const Move *list, int count) {
     if (rng() % 4) {
         int spreads = 0;
@@ -355,6 +347,7 @@ static Move pick_move(const Move *list, int count) {
 
 static void random_games(int size, int games, int halfkomi) {
     static Move list[MAX_MOVES];
+    CHECK(prior_select(size), "no memory for the %dx%d prior", size, size);
     for (int game = 0; game < games; game++) {
         Board board;
         board_clear(&board, size, halfkomi);
@@ -366,7 +359,7 @@ static void random_games(int size, int games, int halfkomi) {
             check_moves(&board);
             if (ply >= 2) {
                 check_eval(&board);
-                check_policy(&board, made[0], made[1]);
+                check_prior(&board, made[0], made[1]);
             }
             const int count = movegen_all(&board, list);
             made[1]         = made[0];
@@ -664,22 +657,10 @@ static void towers(void) {
 int selftest_run(void) {
     rules();
     towers();
-    /* Random weights, so that a prior that tells a turned board from the original shows it. */
-    static i16 rows[4096 * POLICY_LANES];
-    i16 bias[POLICY_LANES], out[POLICY_LANES];
-    for (int i = 0; i < policy_feature_count() * POLICY_LANES && i < 4096 * POLICY_LANES; i++) {
-        rows[i] = (i16)(rng() % 201) - 100;
-    }
-    for (int i = 0; i < POLICY_LANES; i++) {
-        bias[i] = (i16)(rng() % 129);
-        out[i]  = i < POLICY_HIDDEN ? (i16)(rng() % 513) - 256 : 0;
-    }
-    policy_install(rows, bias, out);
     for (int size = MIN_SIZE; size <= MAX_SIZE; size++) {
         random_games(size, size <= 6 ? 400 : 200, 0);
     }
     random_games(6, 200, 4);
-    policy_install(NULL, NULL, NULL);
     for (int size = MIN_SIZE; size <= MAX_SIZE; size++) {
         network_games(size, 60, 0);
     }

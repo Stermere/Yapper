@@ -12,7 +12,7 @@
 #include "eval.h"
 #include "movegen.h"
 #include "notation.h"
-#include "policy.h"
+#include "prior.h"
 #include "thread.h"
 #include "tt.h"
 #include "tune.h"
@@ -431,11 +431,12 @@ static int quiesce(Worker *w, int alpha, int beta, int ply, int qply, Move *move
     return best;
 }
 
-/* Besides the history, a prior. From PriorDepth it is policy.c's network, which also reads each
- * move against the last two, E52. A node nearer the leaves has too little below its moves to pay
- * for scoring them all, E51 and E100. There a placement that leaves a road to finish, or takes a
- * square where the other side would leave one, is far more likely to cut than the rest, and a
- * spread is worth the tops it wins: E50. */
+/* Besides the history, a prior. From PriorDepth, on a board it has weights for, it is prior.c's
+ * network, which reads the position once and every move from that, the last two moves among what
+ * it reads: E185. A node nearer the leaves has too little below its moves to pay for reading the
+ * position, E51 and E100. There, and on any other board, a placement that leaves a road to finish,
+ * or takes a square where the other side would leave one, is far more likely to cut than the
+ * rest, and a spread is worth the tops it wins: E50. */
 static void score_moves(Worker *w, const Move *moves, i32 *scores, int count, Move tt_move, int ply,
                         int depth, u64 threats, const u64 ends[4], const u64 their_ends[4]) {
     const Board *b      = &w->board;
@@ -444,13 +445,11 @@ static void score_moves(Worker *w, const Move *moves, i32 *scores, int count, Mo
     const Move killer_b = w->killers[ply][1];
 
     /* The prior, or what the order by hand reads. */
-    PolicyContext ctx;
-    const bool prior = b->ply >= 2 && depth >= PriorDepth;
+    const bool prior = b->ply >= 2 && depth >= PriorDepth && prior_ready(b->size);
     u64 near_mine = 0, near_ours = 0, near_theirs = 0;
     if (prior) {
-        policy_context(b, ends, their_ends, ply >= 1 ? w->played[ply - 1] : MOVE_NONE,
-                       ply >= 2 ? w->played[ply - 2] : MOVE_NONE, &ctx);
-        policy_logits(b, &ctx, moves, count, scores);
+        prior_logits(b, ply >= 1 ? w->played[ply - 1] : MOVE_NONE,
+                     ply >= 2 ? w->played[ply - 2] : MOVE_NONE, moves, count, scores);
     } else {
         const u64 empty = board_empty(b);
         near_mine       = neighbours(board_road_stones(b, us));
@@ -1096,7 +1095,7 @@ static void search_thread_main(void *unused) {
 
 /* Before a search, never during one: the tables of other sizes go. */
 static void select_network(int size) {
-    if (!nn_select(size)) {
+    if (!nn_select(size) || !prior_select(size)) {
         fprintf(stderr, "out of memory\n");
         exit(1);
     }

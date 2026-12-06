@@ -10,6 +10,7 @@
 #include "nn.h"
 #include "notation.h"
 #include "perft.h"
+#include "prior.h"
 #include "search.h"
 #include "tei.h"
 
@@ -18,7 +19,6 @@
 #ifndef YAPPER_RELEASE
 #include "datagen.h"
 #include "nntrain.h"
-#include "policyfit.h"
 #include "test/selftest.h"
 #endif
 
@@ -65,6 +65,7 @@ static int cmd_perft(int argc, char **argv) {
 int main(int argc, char **argv) {
     board_init();
     movegen_init();
+    prior_init();
     search_init();
 
     const char *command = argc >= 2 ? argv[1] : "tei";
@@ -170,23 +171,6 @@ int main(int argc, char **argv) {
                            warm, from, from_count, share, join, decay, scale, smooth, block, status,
                            argv + first, argc - first);
     }
-    if (strcmp(command, "policyfit") == 0 && argc >= 7) {
-        unsigned long long seed = 0;
-        double rate             = 0.0;
-        int first               = 6;
-        for (; first < argc; first++) {
-            if (strcmp(argv[first], "--seed") == 0 && first + 1 < argc) {
-                seed = strtoull(argv[++first], NULL, 10);
-            } else if (strcmp(argv[first], "--rate") == 0 && first + 1 < argc &&
-                       atof(argv[first + 1]) > 0.0) {
-                rate = atof(argv[++first]);
-            } else {
-                break;
-            }
-        }
-        return policyfit_run(argv[2], atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), rate, seed,
-                             argv + first, argc - first);
-    }
     printf("usage: yapper [tei | bench [depth] | selftest | perfttest <suite> [max depth] |\n"
            "               perft <size> <depth> [position] |\n"
            "               datagen <out> <games> <seed> <nodes> [size] [generation] [openings] |\n"
@@ -196,9 +180,7 @@ int main(int argc, char **argv) {
            "                       [--share size=part]... [--join size=epoch]...\n"
            "                       [--lambda size=lambda]... [--decay d]\n"
            "                       [--scale [size=]s]... [--status file] [--smooth n]\n"
-           "                       <games or @list>...] |\n"
-           "               policyfit <policy.bin> <keep one in> <epochs> <threads>\n"
-           "                         [--seed n] [--rate r] <games>...]\n");
+           "                       <games or @list>...]]\n");
 #else
     printf("usage: yapper [tei | bench [depth] | perft <size> <depth> [position]]\n");
 #endif

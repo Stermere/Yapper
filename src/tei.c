@@ -13,6 +13,7 @@
 #include "movegen.h"
 #include "notation.h"
 #include "perft.h"
+#include "prior.h"
 #include "search.h"
 #include "tt.h"
 #include "tune.h"
@@ -90,9 +91,9 @@ static void handle_newgame(char *args) {
         return;
     }
     BoardSize = size;
-    /* The size's table is built here rather than on the first move's clock. */
-    if (!nn_select(size)) {
-        printf("info string out of memory for the %dx%d network\n", size, size);
+    /* The size's tables are built here rather than on the first move's clock. */
+    if (!nn_select(size) || !prior_select(size)) {
+        printf("info string out of memory for the %dx%d networks\n", size, size);
     }
     search_clear();
     reset_root();

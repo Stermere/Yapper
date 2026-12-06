@@ -6,10 +6,13 @@ playtakbot.py - the engine plays on PlayTak, https://playtak.com.
     python tools/playtakbot.py --user YapperBot --accept BeginnerBot6 --rated
     python tools/playtakbot.py --user YapperBot --opening dbs  # double black stack games
     python tools/playtakbot.py --guest --opponent Guest123     # no account: a test game
+    python tools/playtakbot.py --user YapperBot --depth 4      # weaker: four plies a move
 
 It posts a seek, plays whoever takes it, and seeks again. With --accept it takes that player's
-seeks instead of posting its own. The password comes from PLAYTAK_PASSWORD or is asked for, never
-from the command line, where the shell's history and the process list would keep it.
+seeks instead of posting its own. --depth stops each search at that depth, or sooner when the
+clock says so, for an opponent who wants a weaker engine. The password comes from PLAYTAK_PASSWORD
+or is asked for, never from the command line, where the shell's history and the process list would
+keep it.
 
 PlayTak's admins mark the accounts programs play from as bots. Until this one is, it plays
 unrated games only: --rated is for after.
@@ -324,6 +327,8 @@ class Bot:
         # With scaling the increment after a player's nth move is n times the base one.
         inc = live.increment * 1000 * (live.game.ply // 2 + 1 if live.scales else 1)
         go = f"go wtime {int(clocks[0])} btime {int(clocks[1])} winc {inc} binc {inc}"
+        if self.args.depth:
+            go += f" depth {self.args.depth}"
         budget = clocks[color] / 1000
 
         position = engine_position(live.size, live.halfkomi, live.opening, moves)
@@ -768,6 +773,8 @@ def main() -> int:
     parser.add_argument("--opponent", default="", help="only this player may take the seek")
     parser.add_argument("--accept", default="", help="take this player's seeks instead")
     parser.add_argument("--games", type=int, default=0, help="stop after this many; 0 never")
+    parser.add_argument("--depth", type=int, default=0,
+                        help="stop each search at this depth, the clock still applying; 0 is none")
     parser.add_argument("--margin", type=int, default=1000,
                         help="milliseconds kept off the engine's own clock, for the network")
     parser.add_argument("--host", default=HOST, help="another server, such as a local test one")
@@ -782,6 +789,8 @@ def main() -> int:
         parser.error("the server takes whole seconds")
     args.base, args.inc = int(base), int(inc)
     args.opening = DOUBLE_BLACK_STACK if args.opening == "dbs" else SWAP
+    if args.depth < 0:
+        parser.error("--depth is a number of plies, or 0 for no limit")
     if args.opponent and args.accept:
         parser.error("--opponent is for a seek of our own, --accept for someone else's")
     if args.opponent and not ACCOUNT.match(args.opponent):

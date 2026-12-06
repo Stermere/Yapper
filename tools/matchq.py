@@ -87,7 +87,7 @@ DEFAULT_GROUP = "default"
 GROUP_NAME = re.compile(r"[A-Za-z0-9_.-]{1,24}")  # safe on a command line and inside the page
 
 JOB_SCRIPTS = {"match.py", "tune.py", "datagen.py", "perftdiff.py", "speedcmp.py"}
-JOB_COMMANDS = {"nntrain", "policyfit", "datagen", "selftest"}
+JOB_COMMANDS = {"nntrain", "datagen", "selftest"}
 JOB_IMAGES = ("racetrack",)
 
 

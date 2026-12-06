@@ -1417,6 +1417,19 @@ def s_blitz(ctx: Context) -> None:
     clean_lines(ctx.proxy)
 
 
+def s_depth(ctx: Context) -> None:
+    """--depth 3 on a long clock: no search goes deeper, and the clock does not take over."""
+    ctx.start()
+    ctx.opponent(accept_from=BOT, seed=20)
+    bot = ctx.bot(["--games", "1", "--tc", "60+1", "--depth", "3"])
+    bot.finish()
+    game = ctx.one_game()
+    check_game(bot, game)
+    depths = [int(d) for d in re.findall(rf"{BOT} [+-]\d+\.\d+/(\d+) ", bot.text())]
+    expect(depths and max(depths) == 3, f"the bot searched to depths {sorted(set(depths))}")
+    clean_lines(ctx.proxy)
+
+
 def s_kicked(ctx: Context) -> None:
     """Logging in to the account elsewhere ends the session, without a fight for it."""
     ctx.start()

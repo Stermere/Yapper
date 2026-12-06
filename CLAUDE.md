@@ -164,7 +164,7 @@ pass.
 |---|---|
 | `src/` | the engine, flat |
 | `nets/net3.bin` to `nets/net8.bin` | each size's network, in git LFS, written by `yapper nntrain`; a size without one only counts flats, and only the size in play is loaded into a table |
-| `nets/policy.bin` | the move prior's network, in git LFS, written by `yapper policyfit`; a table of another shape is ignored and the prior is flat |
+| `nets/prior3.bin` to `nets/prior8.bin` | each size's move prior, in git LFS: the integers `src/prior.c` plays with; a size without one orders its moves by hand, and only the size in play has its tables built |
 | `src/netembed.c` | the build's converter: turns each `nets/*.bin` into a header under `build/nets/`, so the binary carries its networks; format in `docs/DATA.md` |
 | `src/tune.h` | every tunable, with its default and range: constants, or TEI options under `make TUNE=on` |
 | `src/test/` | selftest, in the binary on purpose |
