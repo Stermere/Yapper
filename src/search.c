@@ -134,6 +134,25 @@ static inline void eval_cache_prefetch(u64 hash) {
     __builtin_prefetch(&EvalCache[eval_cache_key(hash) & (EVAL_CACHE_SIZE - 1)]);
 }
 
+/* The prior's logits of every list read lately. A search asks again for a fifth of the lists it
+ * reads, where it comes back to a node deeper or on another window, and a list is a tenth of its
+ * time: E195. An entry is the key of the position with the last two moves, which the prior reads
+ * too, and where its logits start in a ring of them and how many there are. It holds only
+ * movegen_all()'s whole list, the same moves in the same order for a position, and must never be
+ * asked for any other. An entry counts while the ring still holds every one of its logits, and is
+ * made only when each fits 16 bits, so a hit is the integers the prior would give and the search
+ * cannot tell. Logits are of this size and komi, so search_clear() empties it. */
+#define LOGIT_CACHE_BITS 17
+#define LOGIT_CACHE_SIZE ((size_t)1 << LOGIT_CACHE_BITS)
+#define LOGIT_RING       ((u64)1 << 23)
+typedef struct LogitEntry {
+    u64 key;
+    u64 at; /* where in the ring its logits start, times 65536, plus how many */
+} LogitEntry;
+static LogitEntry *LogitCache;
+static i16 *LogitRing;
+static u64 LogitRingAt; /* where the next list goes, counted from the first: never wraps */
+
 static i64 now_ms(void) { return clock_ms(); }
 
 /* In hundredths, divided out in floating point so no reduction is lost to integer division. */
@@ -152,7 +171,10 @@ void search_init(void) {
     Search.arena        = malloc(ARENA_MOVES * sizeof(Move));
     Search.arena_scores = malloc(ARENA_MOVES * sizeof(i32));
     EvalCache           = calloc(EVAL_CACHE_SIZE, sizeof(u64));
-    if (!Search.arena || !Search.arena_scores || !EvalCache || !tt_resize(TT_DEFAULT_MB)) {
+    LogitCache          = calloc(LOGIT_CACHE_SIZE, sizeof(LogitEntry));
+    LogitRing           = malloc(LOGIT_RING * sizeof(i16));
+    if (!Search.arena || !Search.arena_scores || !EvalCache || !LogitCache || !LogitRing ||
+        !tt_resize(TT_DEFAULT_MB)) {
         fprintf(stderr, "out of memory\n");
         exit(1);
     }
@@ -161,6 +183,8 @@ void search_init(void) {
 void search_clear(void) {
     tt_clear();
     memset(EvalCache, 0, EVAL_CACHE_SIZE * sizeof(u64));
+    memset(LogitCache, 0, LOGIT_CACHE_SIZE * sizeof(LogitEntry));
+    LogitRingAt = 0;
     memset(Search.killers, 0, sizeof(Search.killers));
     memset(Search.history, 0, sizeof(Search.history));
     memset(Search.cont, 0, sizeof(Search.cont));
@@ -431,6 +455,43 @@ static int quiesce(Worker *w, int alpha, int beta, int ply, int qply, Move *move
     return best;
 }
 
+static inline u64 logit_key(const Board *b, Move prev, Move prev2) {
+    return eval_cache_key(board_key(b) ^ ((u64)prev << 16 | prev2) * 0x9E3779B97F4A7C15ULL);
+}
+
+/* The prior's logits for a node's whole list, from the cache if it holds them. */
+static void cached_logits(const Board *b, Move prev, Move prev2, const Move *moves, int count,
+                          i32 *out) {
+    const u64 key   = logit_key(b, prev, prev2);
+    LogitEntry *e   = &LogitCache[key & (LOGIT_CACHE_SIZE - 1)];
+    const u64 start = e->at >> 16;
+    if (e->key == key && (int)(e->at & 0xFFFF) == count && LogitRingAt - start <= LOGIT_RING) {
+        const i16 *from = LogitRing + (start & (LOGIT_RING - 1));
+        for (int i = 0; i < count; i++) {
+            out[i] = from[i];
+        }
+        return;
+    }
+    prior_logits(b, prev, prev2, moves, count, out);
+    /* A list starts the ring again rather than wrap. What it writes is the ring's from then on,
+     * whether or not it gets an entry. */
+    u64 at = LogitRingAt;
+    if ((at & (LOGIT_RING - 1)) + (u64)count > LOGIT_RING) {
+        at = (at | (LOGIT_RING - 1)) + 1;
+    }
+    i16 *to   = LogitRing + (at & (LOGIT_RING - 1));
+    bool fits = true;
+    for (int i = 0; i < count; i++) {
+        fits  = fits && out[i] >= INT16_MIN && out[i] <= INT16_MAX;
+        to[i] = (i16)out[i];
+    }
+    LogitRingAt = at + (u64)count;
+    if (fits) {
+        e->key = key;
+        e->at  = at << 16 | (u64)count;
+    }
+}
+
 /* Besides the history, a prior. From PriorDepth, on a board it has weights for, it is prior.c's
  * network, which reads the position once and every move from that, the last two moves among what
  * it reads: E185. A node nearer the leaves has too little below its moves to pay for reading the
@@ -448,8 +509,8 @@ static void score_moves(Worker *w, const Move *moves, i32 *scores, int count, Mo
     const bool prior = b->ply >= 2 && depth >= PriorDepth && prior_ready(b->size);
     u64 near_mine = 0, near_ours = 0, near_theirs = 0;
     if (prior) {
-        prior_logits(b, ply >= 1 ? w->played[ply - 1] : MOVE_NONE,
-                     ply >= 2 ? w->played[ply - 2] : MOVE_NONE, moves, count, scores);
+        cached_logits(b, ply >= 1 ? w->played[ply - 1] : MOVE_NONE,
+                      ply >= 2 ? w->played[ply - 2] : MOVE_NONE, moves, count, scores);
     } else {
         const u64 empty = board_empty(b);
         near_mine       = neighbours(board_road_stones(b, us));
@@ -615,6 +676,13 @@ static int search(Worker *w, int alpha, int beta, int depth, int ply, bool cut_n
     const Move excluded = w->excluded[ply];
     TTEntry entry       = {0};
     const u64 key       = board_key(b);
+    /* The entry of the list this node may read, asked for long before its moves are scored: a
+     * miss waited a few hundred cycles for it. */
+    if (depth >= PriorDepth && b->ply >= 2 && prior_ready(b->size)) {
+        __builtin_prefetch(&LogitCache[logit_key(b, ply >= 1 ? w->played[ply - 1] : MOVE_NONE,
+                                                 ply >= 2 ? w->played[ply - 2] : MOVE_NONE) &
+                                       (LOGIT_CACHE_SIZE - 1)]);
+    }
 
     /* Both sides' ends, which the ordering reads as well. Before the probe, though a hit may not
      * need them: the make asked for the table's line, and this is done while it is on its way. */

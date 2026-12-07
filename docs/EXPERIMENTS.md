@@ -232,9 +232,15 @@ in its entry.
 | E185 | a prior that reads the position once, designed from nothing | Kept | prior |
 | E186 | would a better book shorten an SPRT? | Kept | harness |
 | E187 | the queue pruned, and its short tests begun again on the new book | Stopped | harness, search |
+| E188 | move-count pruning from 9 and 18, with the new prior | Not kept | prior, search |
+| E189 | a ply more reduction for moves the prior gives under 1% | Not kept | prior, search |
+| E190 | a ply less reduction for moves the prior gives 10% or more | Not kept | prior, search |
 | E191 | a prior for every size | Kept | prior |
 | E192 | the new prior made cheaper with nothing changed | Not kept | prior, speed |
 | E193 | 8x8's prior | Kept | prior |
+| E194 | gen 19's pilot: five ways to make data, fitted on equal machine time | Measurement | data |
+| E195 | 6x6's prior brought to policy.c's cost, nothing retrained | Kept | prior, speed |
+| E196 | gen 19's main run, and the engine that plays it | Kept | data |
 
 Numbers with no entry of their own: E1 to E3 are rows of the harness table below; E118 is
 described inside E117; E175 (the long-control SPSA run), E176, E180, E181, E182 and E183 were
@@ -4107,12 +4113,11 @@ was drawn by length alone (`external/analysis/book1204/requeue.py`).
 
 ## E185: a prior that reads the position once, designed from nothing
 
-**Verdict:** Kept, in place of policy.c: the build that ships passed its screen against master,
-**+12.5 +/- 8.0** over 3,126 games at 8+0.08, [0, 5]. Far more accurate, and stronger at equal
-nodes, +16.7 +/- 16.3 over 1,000 games at 100,000 nodes a move and +20.3 +/- 19.4 over 600 at
-400,000. No test at 30+0.3 was queued for it; there the 5-epoch fit stood at +5.3 +/- 8.5 after
-2,112 games of a test waiting in the queue, its first, plainer form at +13.1 +/- 11.4 after 1,384.
-**Area:** prior.
+**Verdict:** Kept, in place of policy.c, and passed at both rungs: on master 9b6dcd0 against
+master 880653 (policy.c), **+16.1 +/- 9.3** over 2,208 games at 8+0.08 and **+11.9 +/- 7.8** over
+2,508 at 30+0.3, [0, 5]. As staged it passed its screen, +12.5 +/- 8.0 over 3,126 games at
+8+0.08. Far more accurate, and stronger at equal nodes, +16.7 +/- 16.3 over 1,000 games at 100,000
+nodes a move and +20.3 +/- 19.4 over 600 at 400,000. **Area:** prior.
 
 E184 left policy.c's features as the limit, and the user asked for the prior to be designed again
 with nothing kept: read the position once, and score every legal move from that. A lab in PyTorch
@@ -4182,7 +4187,61 @@ for node: with either fit's weights, on the bench's 6x6 positions and on 110 pos
 (43,108,384 nodes with the staged ones). Selftest holds every move's prior the same under the
 board's eight turns and with the colours exchanged. Bench 871,561, the same from the release,
 tune, generic and debug builds; the other sizes order their moves by hand until theirs are
-fitted, which was begun the same day. Full write-up in `external/experiments/E185.md`.
+fitted, which was begun the same day.
+
+The screen's LTC test waited behind gen 19's pilot and was replaced, unplayed, by a test of
+master once E191, E193 and E195 were in: on 6x6 that is this prior, the same node for node, with
+E195's lists 2.0% cheaper. Against master 880653, `6s_4ply_12k`, both rungs at [0, 5]: at 8+0.08
+it passed at 2,208 games, +560 -458 =1,190, **+16.1 +/- 9.3**, pairs [43, 226, 476, 304, 55], LLR
+2.96; at 30+0.3 it passed at 2,508, +525 -439 =1,544, **+11.9 +/- 7.8**, pairs [25, 257, 616,
+319, 37], LLR 2.98. No game was lost on time at either control. At 30+0.3 a clock fell under 1.25%
+of its base in 66 games, 41 of them the old prior's, and the side whose clock fell lost every one.
+Without those games the score is +10.0, so the gain does not come from the clock. The 5-epoch
+fit's own test at 30+0.3, the first of all, was closed on the user's call at 5,498 games: +1,120
+-1,030 =3,348, **+5.7 +/- 5.2**, pairs [47, 625, 1,350, 645, 82], LLR 2.24 on [0, 5]. It was
+above zero, and the fit that ships had passed on its own. None of the three ways of reading the
+probability in the search paid, E188 to E190. Full write-up in `external/experiments/E185.md`.
+
+## E188: move-count pruning from 9 and 18, with the new prior
+
+**Verdict:** Not kept. Level at 8+0.08: **+0.3 +/- 5.3** over 6,758 games, LLR -1.55 on [0, 5],
+closed there on the user's call. **Area:** prior, search.
+
+With E185's prior, move-count pruning from a base of 9, or 18 when improving, in place of 13 and
+26 gained +16.7 +/- 16.6 at 100,000 nodes a move. With `policy.c` it gained +8.3 +/- 16.3, so
+the change needed a test of its own. It is two defaults in `src/tune.h`, `LmpBase` and
+`LmpImprovingBase` (bench 1,062,709). It played master 9b6dcd0 at 8+0.08, `6s_4ply_12k`, seed
+1881: +1,542 -1,537 =3,679, pairs [125, 849, 1,442, 822, 141]. The gain at equal nodes did not
+reach the clock, and the interval holds nothing near the 5 the bounds look for. Screens of E188 to
+E190 on the 5-epoch fit's build were removed after 102 to 132 games, when the queued tests were
+rebuilt on the prior that ships. Full write-up in `external/experiments/E188.md`.
+
+## E189: a ply more reduction for moves the prior gives under 1%
+
+**Verdict:** Not kept. FAILED at 8+0.08: **-6.6 +/- 7.7** over 3,104 games. **Area:** prior,
+search.
+
+Counted inside searches (E185), the moves the new prior gives under 1% were 53% of the reduced
+moves and 8.5% of those that beat alpha when searched again in full. For `policy.c` they were
+42% and 13%. A ply more for them took 0.89 of the nodes to depth 13 on 110 positions. A switch
+reads the probability as the list is scored and marks the move in the two low bits of its score.
+`LmrLowPlies` is added to the reduction of a move under `PriorLow` ten-thousandths of the list:
+here 1 ply under 100 (bench 1,086,507). It played master 9b6dcd0 at 8+0.08, seed 1891: +670 -729
+=1,705, pairs [64, 399, 674, 362, 53], LLR -2.95. The switches stay out of `src/`, in
+`external/build/e185/levers`. Full write-up in `external/experiments/E189.md`.
+
+## E190: a ply less reduction for moves the prior gives 10% or more
+
+**Verdict:** Not kept. FAILED at 8+0.08: **-5.6 +/- 7.2** over 3,670 games. **Area:** prior,
+search.
+
+The reduced moves the new prior gives 10% or more were 5% of the reduced and 36% of those that
+beat alpha in full. For `policy.c` they were 5% and 22% (E185). A ply less for them took 1.08 of
+the nodes to depth 13. It uses E189's switch, at `PriorHigh` 1000 and `LmrHighPlies` 1 (bench
+1,165,197), and played master 9b6dcd0 at 8+0.08, seed 1901: +828 -887 =1,955, pairs [86, 451,
+813, 406, 79], LLR -2.97. The moves this prior rates highly beat alpha more often than
+`policy.c`'s did, but searching them deeper cost more than it found. Full write-up in
+`external/experiments/E190.md`.
 
 ## E191: a prior for every size
 
@@ -4250,9 +4309,10 @@ game it searches some 5% slower than the old prior. Against the old prior (maste
 
 ## E194: gen 19's pilot, five ways to make data fitted on equal machine time
 
-**Verdict:** In progress. Held out, 10,000 and 5,000 nodes a move fit level on equal server-hours
-and both beat 20,000; the kinds cost nothing; neither change to the random move helped. SPRTs #44
-to #49 queued. **Area:** data.
+**Verdict:** Done. On equal server-hours 5,000 nodes a move beat 10,000 (+10.7) and 20,000
+(+60.9), and 10,000 beat 20,000 (+49.8), all PASSED at STC. The new kinds at 22.5% FAILED (-8.3)
+though they read free held out, and both changes to the random move FAILED (-5.1, -9.8): gen 17's
+random move stays. **Area:** data.
 
 E179's pilot ran on 8 CPX62 from 2026-12-04 01:07 to 12-06 02:42, about 389 billed server-hours: 79
 rounds a box, the five arms in turn, then 9 rounds of E179's kinds at 10,000. It made 52,066,432
@@ -4289,8 +4349,132 @@ gens 16 and 17, inside the spread of one recipe's fits.
 
 One fit a recipe, so each SPRT measures two fits: #44 a10 against a20, #45 a5 against a10, #46 a5
 against a20, #47 a10kinds against a10, #48 a10s and #49 a10n against a10, at STC [0, 5] alone:
-on the user's word, an LTC test of each would take too long. nntrain took 2.8 GB plus 1.74 GB a GB of games; a5's 7.8 GB came to 17.0 GB, about
-all this machine has beside the desktop. Full write-up in `external/experiments/E194.md`.
+on the user's word, an LTC test of each would take too long.
+
+| SPRT | Dev against base | Games | Elo | Verdict |
+|---|---|---|---|---|
+| #44 | a10 against a20 | 850 | +49.8 ± 17.3 | PASSED |
+| #45 | a5 against a10 | 4,280 | +10.7 ± 7.3 | PASSED |
+| #46 | a5 against a20 | 680 | +60.9 ± 18.9 | PASSED |
+| #47 | a10kinds against a10 | 3,196 | -8.3 ± 8.3 | FAILED |
+| #48 | a10s against a10 | 4,572 | -5.1 ± 7.0 | FAILED |
+| #49 | a10n against a10 | 2,732 | -9.8 ± 8.9 | FAILED |
+
+The budget results add up: 49.8 and 10.7 make 60.5, against 60.9 measured. Play ranks the budgets
+as the search scores did (5,000, 10,000, 20,000), not as results did, where 10,000 and 5,000 were
+level. The three failures are each inside the 10 to 20 Elo that fits of one recipe differ by, so
+they say the kinds and the two other ways off the search's move bought nothing in play, not that
+they cost; the held-out losses had said as much for the random move. nntrain took 2.8 GB plus 1.74
+GB a GB of games; a5's 7.8 GB came to 17.0 GB, about all this machine has beside the desktop. Full
+write-up in `external/experiments/E194.md`.
+
+## E195: 6x6's prior brought to policy.c's cost, nothing retrained
+
+**Verdict:** Kept, three exact speedups: a cache of the prior's lists, its arithmetic eight lanes at
+a time, and its second clip one saturating add. The same tree **2.0% faster** than master, and a
+list 1.04 to 1.08 of `policy.c`'s cycles inside a search where it was 1.37. **Area:** prior, speed.
+
+E192 left a list of 6x6's prior at 1.36 of `policy.c`'s inside a search, and the user asked for
+1.0 without a refit, 8 bits allowed. Counted in searches, a list comes once every 62 nodes and a
+search asks again for 22.6% of them on fresh positions, 24.9% along a game with the table kept,
+when it comes back to a node deeper or on another window. So `search.c` keeps them: 2^17 entries by
+the position's key with the last two moves, pointing into a ring of 2^23 logits in 16 bits, where
+every logit of 17.2M counted fits. An entry holds only the generator's whole list and counts while
+the ring still holds it, so a hit is what the prior would give; the node asks for its entry as it
+starts, since a miss waited some 250 cycles for it. In `prior.c` the squeeze, the layer and the row
+sent back finished each output alone; now eight come out of one register, the squeezed units
+stored a square at a time with the layer's columns put in that order when the tables are built,
+and the second clip is a saturating add and a byte pack, which clips by itself.
+
+Timed part by part (12 positions at a million nodes, builds pinned and interleaved, 7 rounds), the
+cache took a list from 1.37 to 1.13 of `policy.c`'s, the eight lanes to 1.09 and the clip to 1.04;
+over five runs the staged build read 1.04 to 1.08, at 10.1% to 10.3% of the search for `policy.c`'s
+9.9% to 10.2%. Against master on the same trees it ran 2.0% faster over 116 positions at a million
+nodes, +1.5% to +3.4% by round, where the whole of `policy.c`'s cost would be some 3% to 3.5%. Left
+out: the marks folded into the gather (level, its count of rows guessed wrong), a 96-byte move
+record, the parts in groups by their count, tokens without a branch, early fetches, a cache twice
+the size, all level or worse. Every stack row held in cache moved their part 5%: the stacks are paid
+in arithmetic, so 8-bit stack rows, though only 0.03 of a point less accurate on 1.4M held-out
+positions, would cost a widening a row and were not built. The squeeze on 7-bit activations reads
+level in accuracy and saved some 180 cycles before the eight lanes; a test of its own if wanted.
+Bench 932392, the same from the release, tune, generic and debug builds, and every logit on the 1.4M
+positions unchanged. Full write-up in `external/experiments/E195.md`.
+
+## E196: gen 19's main run, and the engine that plays it
+
+**Verdict:** Kept. Master's new prior with E123's datagen values **PASSED** against the pilot's
+engine at 10,000 soft nodes, +37.1 ± 15.0 over 1,524 games, and plays gen 19's main run. **Area:**
+data.
+
+After E194 the user chose 10,000 nodes over 5,000, which won the pilot by 10.7, as the hedge at
+scale, and cut the human openings from this generation. The mix is gen 17's second without them:
+variants, swings, off-line seeds, self-play and E124's six quirky kinds, each in its old share of
+what is left, with gen 17's random move and none of E179's kinds. People's games had been average
+in length at 10,000 (411 bytes a game, the other sets 377 to 445), so the cut leaves a round's
+yield where it was.
+
+The pilot's engine was 89abd0e's tree; the candidate is master 9b6dcd0 with the same tune.h, so
+E185 to E195's prior is the change. On one core at 10,000 nodes it took 0.449 s a game to 0.445
+over 400 self-play games each, level, and the SPRT (match.py at 10,000 soft nodes, Hash 16 as
+datagen sets it, [0, 5], 6s_4ply_12k) read the gain on the moves the data is made of: W 623 L 461 D 440,
+pentanomial [65, 151, 245, 159, 142]. Bench 716382.
+
+The run: 8 CPX62 from 2026-12-07, 95 rounds a box of 139,296 games, about 64 minutes a round at
+the pilot's 10,000 rate (7.98M scored positions a server-hour), so some 13.2M games and 812M scored
+positions a box, 6.5B in all, about 4.2 days and $172. With the pilot's 3.46B that makes gen 19
+about 10B. Seeds from 70,000,000, files `m<box>-r<round>-10k-<set>-<seed>.ydg` beside the pilot's.
+
+## E197: a learned key for input buckets, and the capstone's cell
+
+**Verdict:** Measurement. In a probe on the lab's control the capstone's cell, read by each
+orientation and merged into 8 or 16 planes by a learned layout, beat the ring in every setting, net
++1.2e-4 to +7.6e-4 where the ring nets -1.5e-4 to +1.5e-4; gates learned from nothing came out as
+random keys do. Nothing built in the engine or the trainer. **Area:** network.
+
+The user asked for keys cleverer than E144's, as a king bucket is in chess, perhaps learned.
+`external/build/e197/bucket_lab.py` prices a key without a full fit: E155's control (master's
+shape in floats, fitted on every eighth file of E138's teacher-relabelled quarter, 24.2M positions,
+1.63M held out) is frozen, each bucket's plane begins as the control's filters, and only the planes
+are fitted, for one pass. A key is read off (position, view, orientation): a unit reads the board
+as its orientation turns it, so its key may too, as E128's quadrant did, and pooling keeps the
+score blind to the turn. A key is read against no planes and against itself shuffled, read off
+another game's position: the same planes with nothing in them. Gains held out against the teacher,
+in 1e-4; flips are the share of a view's units whose plane a move of a game changes:
+
+| Key, planes | Gain | Shuffled | Flips |
+|---|---|---|---|
+| ring, 4 | +1.5 | -4.4 | 3.1% |
+| stage, 4; regime, 4; stackiness, 3 | +0.7, +0.3, -2.5 | | 14.5%, 7.0%, 17.0% |
+| capstone's quadrant, 5 | +3.7 | -7.3 | 2.8% |
+| capstone's cell, 37 | +2.9 | -25.7 | 5.8% |
+| the other capstone's cell, 37 | +2.8 | | 5.8% |
+| the tallest stack's cell, 37 | -6.3 | | 13.7% |
+| capstone's cell merged to 8, 16, 24 | **+5.0, +5.2, +5.5** | -8.6, -16.4, | 3.6%, 4.9%, 5.5% |
+| both capstones' cells merged to 16 | +3.8 | -15.8 | 5.7% |
+| learned gates of 8: two tables, two routers | -5.7 to -10.3 | a random key: -11.2 | 10% to 36% |
+
+The layouts are `cluster.py`'s: the 37 cells' fitted planes merged pair by pair, the most alike
+first, which left the four centre cells each alone, most of the twelve around them alone, the
+outer ring as one, and no capstone. The gates, a table of logits over both capstones' cells or
+over six counts and a router of learned sums over the stacks, were fitted soft with their planes
+and again by turns of planes then gate; the table did not find the capstone, where an answer is
+known, so the fitting failed and not the kind of gate, and the routers changed a fifth of the
+units' planes a move. Planes of two keys summed cost two and a half times one key's noise and
+drowned.
+
+With the whole network fitted along, less the control fitted on alone the same way: on the 24.2M
+the ring +1.4, the 16-plane map +7.6, all 37 cells +8.8; on four eighths, 96.7M, the ring -1.5,
+the 8-plane map +2.1, the 16-plane map +1.2, and that map shuffled -23.8. Against results on the
+96.7M: -1.8, +6.1, +7.5. So in each of the three settings sixteen planes with nothing in them cost
+14 to 24, the capstone's map carries 22 to 25, which pays that and leaves 1 to 8, and the ring
+carries 6 and nets nothing. On the 96.7M with the control frozen every key read +11 to +24, the
+ring +21.4, because three of the eighths are new to the control and the planes learn what any more
+data teaches: no key is priced there, and it was read as one for an hour.
+
+The probe does not say whether a full fit sheds the planes' noise, which is one pass and
+unaveraged here; E128's four planes held out 21e-4 to 37e-4 worse on a quarter and 7e-4 to 8e-4
+better on all the data. Nor does it say anything of play: E128 and E144's buckets won 26 to 48 at
+equal nodes while holding out no better than 8e-4. The match queue gave way for 4 h 52 min.
 
 ## Mistakes worth not repeating
 

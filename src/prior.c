@@ -413,7 +413,14 @@ bool prior_select(int size) {
     }
     prior_windows(n);
     prior_turns(n, moves);
-    prior_narrow(Prior.layer, w->layer, (size_t)PRIOR_D * in);
+    /* The layer's columns square by square, each square's eight units together, as the reading
+     * stores them; fitted unit by unit. What pads the inputs stays at the end. */
+    for (int j = 0; j < PRIOR_D; j++) {
+        for (int i = 0; i < in; i++) {
+            const int from = i < PRIOR_FLAT * n * n ? i % PRIOR_FLAT * n * n + i / PRIOR_FLAT : i;
+            prior_narrow(Prior.layer + (size_t)j * in + i, w->layer + (size_t)j * in + from, 1);
+        }
+    }
     prior_narrow(Prior.back, w->back, (size_t)PRIOR_C * PRIOR_D);
     prior_narrow(Prior.role, w->role, (size_t)roles * PRIOR_C);
     prior_narrow(Prior.source, w->source, (size_t)sources * PRIOR_C);
@@ -469,8 +476,43 @@ static inline void prior_sums8(const PriorSi acc[8], i32 out[8]) {
 }
 #endif
 
-/* Eight 16-bit rows against a square's vector. */
-static inline void prior_dots16(const i16 *const rows[8], const i16 *x, i32 out[8]) {
+#if defined(__AVX2__)
+typedef int PriorSiU __attribute__((vector_size(32), aligned(4), may_alias));
+typedef short PriorHi8 __attribute__((vector_size(16)));
+typedef short PriorHi8U __attribute__((vector_size(16), aligned(2), may_alias));
+typedef u8 PriorBytes8 __attribute__((vector_size(8)));
+
+/* Eight sums of eight registers, in one register. */
+static inline PriorSi prior_sum8v(const PriorSi acc[8]) {
+    const PriorSi a = __builtin_ia32_phaddd256(__builtin_ia32_phaddd256(acc[0], acc[1]),
+                                               __builtin_ia32_phaddd256(acc[2], acc[3]));
+    const PriorSi b = __builtin_ia32_phaddd256(__builtin_ia32_phaddd256(acc[4], acc[5]),
+                                               __builtin_ia32_phaddd256(acc[6], acc[7]));
+    PriorSi4 low, high, low2, high2;
+    memcpy(&low, &a, sizeof(low));
+    memcpy(&high, (const char *)&a + sizeof(low), sizeof(high));
+    memcpy(&low2, &b, sizeof(low2));
+    memcpy(&high2, (const char *)&b + sizeof(low2), sizeof(high2));
+    low += high;
+    low2 += high2;
+    PriorSi out;
+    memcpy(&out, &low, sizeof(low));
+    memcpy((char *)&out + sizeof(low), &low2, sizeof(low2));
+    return out;
+}
+
+/* Eight values of at least 0, held under 128, as bytes. */
+static inline void prior_store8(PriorSi v, u8 *out) {
+    const PriorSi most       = {127, 127, 127, 127, 127, 127, 127, 127};
+    const PriorSi top        = (PriorSi)(v > most);
+    v                        = (v & ~top) | (most & top);
+    const PriorBytes8 narrow = __builtin_convertvector(v, PriorBytes8);
+    memcpy(out, &narrow, sizeof(narrow));
+}
+#endif
+
+/* A square's vector squeezed to its eight units, in 7 bits, stored together. */
+static inline void prior_squeeze(const i16 *const rows[8], const i16 *x, const i32 *bias, u8 *out) {
 #if defined(__AVX2__)
     PriorSi acc[8];
     memset(acc, 0, sizeof(acc));
@@ -480,14 +522,18 @@ static inline void prior_dots16(const i16 *const rows[8], const i16 *x, i32 out[
             acc[k] += __builtin_ia32_pmaddwd256(v, (PriorHi) * (const PriorShorts *)(rows[k] + i));
         }
     }
-    prior_sums8(acc, out);
+    const PriorSi none = {0};
+    PriorSi v          = (prior_sum8v(acc) + *(const PriorSiU *)bias) >> 8;
+    v                  = (v & (PriorSi)(v > none)) >> 1;
+    prior_store8(v, out);
 #else
     for (int k = 0; k < 8; k++) {
         i32 sum = 0;
         for (int i = 0; i < PRIOR_C; i++) {
             sum += (i32)rows[k][i] * x[i];
         }
-        out[k] = sum;
+        const i32 v = (bias[k] + sum) >> 8;
+        out[k]      = prior_seven(v < 0 ? 0 : v > 32767 ? 32767 : v);
     }
 #endif
 }
@@ -539,11 +585,93 @@ static inline void prior_dots(const i8 *const rows[8], const u8 *x, int n, i32 o
 #endif
 }
 
+/* Eight of the whole board's units: the layer's rows against the squeezed squares, divided down
+ * to 256 to 1, the rows of the last two moves added, clipped, in 7 bits. */
+static inline void prior_units8(const i8 *const rows[8], const u8 *x, int n, const i32 *bias,
+                                const i16 *before, const i16 *before2, u8 *out) {
+#if defined(__AVX2__)
+    const PriorHi ones = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    PriorSi acc[8];
+    memset(acc, 0, sizeof(acc));
+    for (int i = 0; i < n; i += 32) {
+        const PriorQi v = (PriorQi) * (const PriorBytes *)(x + i);
+        for (int k = 0; k < 8; k++) {
+            const PriorHi pairs =
+                __builtin_ia32_pmaddubsw256(v, (PriorQi) * (const PriorBytes *)(rows[k] + i));
+            acc[k] += __builtin_ia32_pmaddwd256(pairs, ones);
+        }
+    }
+    const PriorSi none = {0}, one = none + PRIOR_ONE, low = none + 31;
+    PriorSi v = prior_sum8v(acc) + *(const PriorSiU *)bias;
+    /* Division by 32 as C divides, toward nothing. */
+    v = (v + ((v >> 31) & low)) >> 5;
+    v += __builtin_convertvector((PriorHi8) * (const PriorHi8U *)before, PriorSi) +
+         __builtin_convertvector((PriorHi8) * (const PriorHi8U *)before2, PriorSi);
+    v                  = v & (PriorSi)(v > none);
+    const PriorSi over = (PriorSi)(v > one);
+    v                  = ((v & ~over) | (one & over)) >> 1;
+    prior_store8(v, out);
+#else
+    for (int k = 0; k < 8; k++) {
+        const i32 v = (bias[k] + prior_dot(x, rows[k], n)) / 32 + before[k] + before2[k];
+        out[k]      = prior_seven((i16)(v < 0 ? 0 : v > PRIOR_ONE ? PRIOR_ONE : v));
+    }
+#endif
+}
+
+/* Eight units of the row sent back: the board's vector against their rows, each at its own power
+ * of two, in 256ths. */
+static inline void prior_back8(const i8 *const rows[8], const u8 *x, const u8 *shift, i16 *out) {
+#if defined(__AVX2__)
+    const PriorHi ones = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    PriorSi acc[8];
+    memset(acc, 0, sizeof(acc));
+    for (int i = 0; i < PRIOR_D; i += 32) {
+        const PriorQi v = (PriorQi) * (const PriorBytes *)(x + i);
+        for (int k = 0; k < 8; k++) {
+            const PriorHi pairs =
+                __builtin_ia32_pmaddubsw256(v, (PriorQi) * (const PriorBytes *)(rows[k] + i));
+            acc[k] += __builtin_ia32_pmaddwd256(pairs, ones);
+        }
+    }
+    const PriorSi dot = prior_sum8v(acc), none = {0};
+    PriorSi s;
+    for (int k = 0; k < 8; k++) {
+        s[k] = shift[k];
+    }
+    const PriorSi zero = (PriorSi)(s == none);
+    /* prior_nats(): a shift of nothing doubles. */
+    const PriorSi v = ((dot >> ((s - 1) & ~zero)) & ~zero) | ((dot + dot) & zero);
+    typedef short Shorts8 __attribute__((vector_size(16)));
+    const Shorts8 narrow = __builtin_convertvector(v, Shorts8);
+    memcpy(out, &narrow, sizeof(narrow));
+#else
+    for (int k = 0; k < 8; k++) {
+        out[k] = (i16)prior_nats(prior_dot(x, rows[k], PRIOR_D), shift[k]);
+    }
+#endif
+}
+
 static inline void prior_add(i16 *restrict to, const i16 *restrict row) {
     for (int c = 0; c < PRIOR_C; c++) {
         to[c] = (i16)(to[c] + row[c]);
     }
 }
+
+#if defined(__AVX2__)
+/* A saturating add, in one instruction where the compiler has a name for it. */
+static inline PriorShorts prior_add_held(PriorShorts a, PriorShorts b) {
+#if __has_builtin(__builtin_elementwise_add_sat)
+    return __builtin_elementwise_add_sat(a, b);
+#elif defined(__GNUC__) && !defined(__clang__)
+    return (PriorShorts)__builtin_ia32_paddsw256((PriorHi)a, (PriorHi)b);
+#else
+    const PriorShorts none = {0}, sum = (PriorShorts)((PriorWraps)a + (PriorWraps)b);
+    const PriorShorts passed = (PriorShorts)(((a ^ sum) & (b ^ sum)) < none);
+    return (sum & ~passed) | (((a >> 15) ^ 32767) & passed);
+#endif
+}
+#endif
 
 /* `count` rows added to what `raw` holds, in registers, and stored once: as it is, and clipped.
  * The sums wrap at 16 bits on every path. */
@@ -582,20 +710,20 @@ static inline void prior_gather(i16 *raw, i16 *clipped, const i16 *const *rows, 
  * vectors hold it at the end it passed. */
 static inline void prior_back(const i16 *raw, const i16 *back, u8 *out) {
 #if defined(__AVX2__)
-    typedef u8 Bytes16 __attribute__((vector_size(16)));
-    const PriorShorts none = {0}, one = none + PRIOR_ONE, most = none + 127;
-    for (int c = 0; c < PRIOR_C; c += 16) {
-        const PriorShorts a = *(const PriorShorts *)(raw + c), b = *(const PriorShorts *)(back + c);
-        const PriorShorts sum    = (PriorShorts)((PriorWraps)a + (PriorWraps)b);
-        const PriorShorts passed = (PriorShorts)(((a ^ sum) & (b ^ sum)) < none);
-        PriorShorts z            = (sum & ~passed) | (((a >> 15) ^ 32767) & passed);
-        z                        = z & (PriorShorts)(z > none);
-        const PriorShorts over   = (PriorShorts)(z > one);
-        z                        = ((z & ~over) | (one & over)) >> 1;
-        const PriorShorts top    = (PriorShorts)(z > most);
-        z                        = (z & ~top) | (most & top);
-        const Bytes16 narrow     = __builtin_convertvector(z, Bytes16);
-        memcpy(out + c, &narrow, sizeof(narrow));
+    /* Clipped to 0..255 then halved is clipped to a nat and halved, then held under 128. The pack
+     * clips, and works within each half of a register, so the quarters are put back in order. */
+    typedef long long Quads __attribute__((vector_size(32)));
+    const PriorWraps low7 = {0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F,
+                             0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F};
+    for (int c = 0; c < PRIOR_C; c += 32) {
+        const PriorShorts a =
+            prior_add_held(*(const PriorShorts *)(raw + c), *(const PriorShorts *)(back + c));
+        const PriorShorts b = prior_add_held(*(const PriorShorts *)(raw + c + 16),
+                                             *(const PriorShorts *)(back + c + 16));
+        const Quads bytes   = __builtin_ia32_permdi256(
+            (Quads)__builtin_ia32_packuswb256((PriorHi)a, (PriorHi)b), 0xD8);
+        const PriorWraps half = ((PriorWraps)bytes >> 1) & low7;
+        memcpy(out + c, &half, sizeof(half));
     }
 #else
     for (int c = 0; c < PRIOR_C; c++) {
@@ -739,33 +867,22 @@ static inline __attribute__((always_inline)) void prior_read(const int n, const 
     /* The whole board: every square squeezed to a few units, and all of those into one layer,
      * with the rows of the last two moves. */
     _Alignas(32) u8 flat[PRIOR_MAX_IN];
-    memset(flat, 0, (size_t)in);
+    memset(flat + PRIOR_FLAT * sq_count, 0, (size_t)(in - PRIOR_FLAT * sq_count));
     const i16 *squeeze[8];
     for (int f = 0; f < PRIOR_FLAT; f++) {
         squeeze[f] = w->squeeze + (size_t)f * PRIOR_C;
     }
     for (int sq = 0; sq < sq_count; sq++) {
-        i32 dots[8];
-        prior_dots16(squeeze, r->squares[sq], dots);
-        for (int f = 0; f < PRIOR_FLAT; f++) {
-            const i32 v             = (w->squeeze_bias[f] + dots[f]) >> 8;
-            flat[f * sq_count + sq] = prior_seven(v < 0 ? 0 : v > 32767 ? 32767 : v);
-        }
+        prior_squeeze(squeeze, r->squares[sq], w->squeeze_bias, flat + PRIOR_FLAT * sq);
     }
-    i16 board[PRIOR_D];
     for (int from = 0; from < PRIOR_D; from += 8) {
         const i8 *rows[8];
-        i32 dots[8];
         for (int k = 0; k < 8; k++) {
             rows[k] = Prior.layer + (size_t)(from + k) * in;
         }
-        prior_dots(rows, flat, in, dots);
-        for (int j = from; j < from + 8; j++) {
-            /* The dot products are at 64 by 128 to 1, the vector at 256. */
-            const i32 v  = (w->layer_bias[j] + dots[j - from]) / 32 + before[j] + before2[j];
-            board[j]     = (i16)(v < 0 ? 0 : v > PRIOR_ONE ? PRIOR_ONE : v);
-            r->board7[j] = prior_seven(board[j]);
-        }
+        /* The dot products are at 64 by 128 to 1, the vector at 256. */
+        prior_units8(rows, flat, in, w->layer_bias + from, before + from, before2 + from,
+                     r->board7 + from);
     }
 
     /* The whole board's vector back into every square: one row for all of them, then the clip
@@ -773,14 +890,10 @@ static inline __attribute__((always_inline)) void prior_read(const int n, const 
     _Alignas(32) i16 back[PRIOR_C];
     for (int from = 0; from < PRIOR_C; from += 8) {
         const i8 *rows[8];
-        i32 dots[8];
         for (int k = 0; k < 8; k++) {
             rows[k] = Prior.back + (size_t)(from + k) * PRIOR_D;
         }
-        prior_dots(rows, r->board7, PRIOR_D, dots);
-        for (int k = 0; k < 8; k++) {
-            back[from + k] = (i16)prior_nats(dots[k], Prior.back_shift[from + k]);
-        }
+        prior_back8(rows, r->board7, Prior.back_shift + from, back + from);
     }
     for (int sq = 0; sq < sq_count; sq++) {
         prior_back(r->sums[sq], back, r->squares7[sq]);

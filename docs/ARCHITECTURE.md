@@ -268,7 +268,11 @@ reverse futility or as leaves, and neither writes to the transposition table. So
 the last million evaluations in a cache of its own, 8 MB, a position's key with its score in the low
 bits. A quarter of all evaluations are found there, from other orders of the same moves and from
 the iteration before. Every bit of the key is compared, so the tree is the same node for node, and
-`search_clear()` empties it with the table: E74.
+`search_clear()` empties it with the table: E74. The prior's lists are kept the same way, since a
+search asks again for a fifth of them where it comes back to a node deeper or on another window: the
+logits of the last ones in a ring of 16 MB, by the position's key with the last two moves, which the
+prior reads too. An entry holds only the generator's whole list and counts while the ring still
+holds all of it, so a hit is the integers the prior would give: E195.
 
 **Every size has its own network, of one shape.** The weights of size n are `nets/net<n>.bin`, in
 git LFS, which the build turns into C so the binary carries them: its filters with a cell for each
