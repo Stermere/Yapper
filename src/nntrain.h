@@ -23,13 +23,18 @@
  * `scale`, by size, is what the loss reads a score through, 0 or NULL for NN_SCALE; the engine's
  * units do not change with it. With `smooth` above 1, the search's score in the target is the mean
  * of that many scored plies' from the position on. The games stay in memory and their positions
- * are made `block` million at a time. Progress goes to the JSON file `status` for
+ * are made `block` million at a time. With `stream` the games stay on disk instead: each epoch
+ * takes the files in a new order and reads a block's files as it makes their positions, so a fit
+ * is bounded by its index of games, 24 bytes each, not by the games. One game in 16 of each file
+ * is held out of every fit, and one in `held_every` of those is scored, 1 for all of them.
+ * With `resume` the fit leaves fit.ckpt in `out` as each epoch ends and, started again with the
+ * same arguments, goes on from it to the same network. Progress goes to the JSON file `status` for
  * tools/progress.py, or with NULL to one named after `out` in external/games/live. Non-zero on
  * failure. */
 int nntrain_run(const char *out, int keep, const double *lambda, int epochs, int threads,
                 unsigned long long seed, double rate, bool warm, const char *const *from,
                 int from_count, const double *share, const int *join, double decay,
-                const double *scale, int smooth, double block, const char *status, char **paths,
-                int path_count);
+                const double *scale, int smooth, double block, bool stream, int held_every,
+                bool resume, const char *status, char **paths, int path_count);
 
 #endif

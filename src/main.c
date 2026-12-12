@@ -98,8 +98,8 @@ int main(int argc, char **argv) {
         return datagen_run(&config);
     }
     if (strcmp(command, "nntrain") == 0 && argc >= 8) {
-        bool warm               = false;
-        int smooth              = 0;
+        bool warm = false, stream = false, resume = false;
+        int smooth = 0, held_every = 1;
         unsigned long long seed = 0;
         double rate = 0.0, block = NT_BLOCK_DEFAULT, decay = 0.0;
         const char *status = NULL;
@@ -118,6 +118,13 @@ int main(int argc, char **argv) {
             double part;
             if (strcmp(argv[first], "--warm") == 0) {
                 warm = true;
+            } else if (strcmp(argv[first], "--stream") == 0) {
+                stream = true;
+            } else if (strcmp(argv[first], "--resume") == 0) {
+                resume = true;
+            } else if (strcmp(argv[first], "--held") == 0 && first + 1 < argc &&
+                       atoi(argv[first + 1]) >= 1) {
+                held_every = atoi(argv[++first]);
             } else if (strcmp(argv[first], "--from") == 0 && first + 1 < argc &&
                        from_count <= MAX_SIZE) {
                 from[from_count++] = argv[++first];
@@ -168,15 +175,15 @@ int main(int argc, char **argv) {
             }
         }
         return nntrain_run(argv[2], atoi(argv[3]), lambda, atoi(argv[5]), atoi(argv[6]), seed, rate,
-                           warm, from, from_count, share, join, decay, scale, smooth, block, status,
-                           argv + first, argc - first);
+                           warm, from, from_count, share, join, decay, scale, smooth, block, stream,
+                           held_every, resume, status, argv + first, argc - first);
     }
     printf("usage: yapper [tei | bench [depth] | selftest | perfttest <suite> [max depth] |\n"
            "               perft <size> <depth> [position] |\n"
            "               datagen <out> <games> <seed> <nodes> [size] [generation] [openings] |\n"
            "               nntrain <folder> <keep one in> <lambda> <epochs> <threads>\n"
            "                       [--seed n] [--rate r] [--warm | --from net<size>.bin...]\n"
-           "                       [--block millions]\n"
+           "                       [--block millions] [--stream] [--held one in] [--resume]\n"
            "                       [--share size=part]... [--join size=epoch]...\n"
            "                       [--lambda size=lambda]... [--decay d]\n"
            "                       [--scale [size=]s]... [--status file] [--smooth n]\n"

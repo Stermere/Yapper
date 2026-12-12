@@ -326,6 +326,21 @@ unless `--block m` says how many millions, each epoch shuffles the games and mak
 positions a block of games at a time, while the card waits; a block of 6x6 takes about 6 GB.
 Otherwise they are made once. Gen 15's first 4.3 million games were 1.83 GB.
 
+Games that do not fit in memory stay on disk with `--stream`: the trainer keeps an index of 24
+bytes a game, each epoch takes the files in a new order rather than the games, and a block reads
+its own files as it makes their positions, shuffled within the block as before. A list that fits
+one block gives the same network either way, byte for byte. One game in 16 of each file is held
+out of every fit, by its place in the file; `--held n` scores one in n of those, for a list whose
+held-out positions would not fit either. With `--resume` a fit leaves `fit.ckpt` in its output
+folder as each epoch ends and, started again with the same arguments, goes on from it to the same
+network; a checkpoint of other games, arguments or weights is refused, not overwritten. Gen 19's
+8.7 billion positions, 53 GB in 190,000 files, are read in six minutes and fitted at 10.5 GB:
+
+```sh
+yapper nntrain <out> 1 0.7 16 8 --decay 0.01 --smooth 4 --seed 0 --block 48 --stream --held 32 \
+    --resume @gen19-all.list
+```
+
 A fit takes every core it is given, so nothing can be timed or matched alongside it. A lower loss
 is not a claim of strength: only an SPRT makes one.
 

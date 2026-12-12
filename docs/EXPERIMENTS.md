@@ -241,6 +241,13 @@ in its entry.
 | E194 | gen 19's pilot: five ways to make data, fitted on equal machine time | Measurement | data |
 | E195 | 6x6's prior brought to policy.c's cost, nothing retrained | Kept | prior, speed |
 | E196 | gen 19's main run, and the engine that plays it | Kept | data |
+| E197 | a learned key for input buckets, and the capstone's cell | Measurement | network |
+| E198 | the capstone's planes in the engine, and what they cost a node | Measurement | network, speed |
+| E199 | fourteen search changes measured before any was played, and where a deep search's nodes go now | Measurement | search |
+| E200 | ProbCut's shallow search 6 plies down from depth 10 | Not kept | search |
+| E201 | the continuation row two plies back unread | Not kept | search |
+| E202 | a trainer that leaves the games on disk, and gen 19's first full fit | Kept: the trainer, and the fit as 6x6's network, +17.7 at 30+0.3 | data, network |
+| E203 | a second network asked only near a bar, and a unit that reads a square's row and column | Measurement; two tiers PASSED at STC on E91's pair, +22.8, nothing built | network, search |
 
 Numbers with no entry of their own: E1 to E3 are rows of the harness table below; E118 is
 described inside E117; E175 (the long-control SPSA run), E176, E180, E181, E182 and E183 were
@@ -4419,10 +4426,15 @@ over 400 self-play games each, level, and the SPRT (match.py at 10,000 soft node
 datagen sets it, [0, 5], 6s_4ply_12k) read the gain on the moves the data is made of: W 623 L 461 D 440,
 pentanomial [65, 151, 245, 159, 142]. Bench 716382.
 
-The run: 8 CPX62 from 2026-12-07, 95 rounds a box of 139,296 games, about 64 minutes a round at
-the pilot's 10,000 rate (7.98M scored positions a server-hour), so some 13.2M games and 812M scored
-positions a box, 6.5B in all, about 4.2 days and $172. With the pilot's 3.46B that makes gen 19
-about 10B. Seeds from 70,000,000, files `m<box>-r<round>-10k-<set>-<seed>.ydg` beside the pilot's.
+The run: 8 CPX62 from 2026-12-07 12:13, planned as 95 rounds a box of 139,296 games for 6.5B
+scored positions. A round took about 73 minutes, not the 64 planned, and made 9.6M scored, and on
+2026-12-10 the user ended it early as enough: each box played out the round it was in and was
+paused as the next began, so every round kept is whole and the sets stay in their shares. Kept: 59
+to 84 rounds a box, 547 in all, 87,520 files, **76,194,912 games and 5,249,533,177 scored
+positions**, every file checked at home and on the storage box before its box was deleted, the
+last at 00:49 on 12-11. About 674 server-hours, $140, at 7.8M scored a server-hour. With the
+pilot's 3.46B gen 19 is 8.71B scored positions in 53.1 GB. Seeds from 70,000,000, files
+`m<box>-r<round>-10k-<set>-<seed>.ydg` beside the pilot's.
 
 ## E197: a learned key for input buckets, and the capstone's cell
 
@@ -4475,6 +4487,320 @@ The probe does not say whether a full fit sheds the planes' noise, which is one 
 unaveraged here; E128's four planes held out 21e-4 to 37e-4 worse on a quarter and 7e-4 to 8e-4
 better on all the data. Nor does it say anything of play: E128 and E144's buckets won 26 to 48 at
 equal nodes while holding out no better than 8e-4. The match queue gave way for 4 h 52 min.
+
+## E198: the capstone's planes in the engine, and what they cost a node
+
+**Verdict:** Measurement. With master's network copied into every plane, so the tree is master's,
+8 planes ran at **0.90** of master's speed on 6x6 and 16 at **0.87 to 0.88**, from 0.83 and 0.79
+as first built; one plane through the same code 0.96. Nothing in `src/`. **Area:** network, speed.
+
+E197's step 1 (`external/build/e198`). A network may carry up to 16 planes of filter weights, and
+each unit reads the one its side's capstone picks as the unit's orientation sees the board, through
+a map over the size's cells and one entry for none; with two capstones each orientation keys on
+the one it sees first. The table is E144's packed one, a row an orbit of the squares, made
+orbit-major, so each 128-byte piece (a view's orientation) is addressed apart. A view whose planes
+are unchanged is carried as master's is; one whose planes changed is carried from a cache of the
+last accumulator for its capstone's square and the tokens it was summed from, which adds wrap to
+make exact. A network of one plane keeps master's table and code. Every build benched 932,392 and
+every keyed selftest passed, now with random networks of three planes under random maps on every
+size. Speed by `external/build/e185/race.py`, fixed nodes, one core, rounds interleaved, the queue
+paused through `yield.txt`:
+
+| Build | Set a, 300,000 nodes | Set b, later in games | Set a, 1,000,000 nodes |
+|---|---|---|---|
+| one plane | 0.955 | 0.96 | 0.955 |
+| 8 planes, E197's 8-plane map | 0.89 | 0.90 | 0.90 |
+| 16 planes | 0.87 | 0.88 | 0.88 |
+
+The first build's carry cost 647 ticks for one plane and 841 for eight against master's 458, the
+scoring level throughout. Its assembly showed two functions left out of line and called twice a
+carry, each call saving ten vector registers under the Windows convention, a stack probe from a
+frame past 4 KB, and nn_derive() saving every register for master's inlined carry before branching
+to the keyed one. As one function with a small frame behind a dispatcher it costs 490. A cache
+in thread-local storage lost (0.82) where the same as a plain static gained (0.855): thread-local
+storage is slow in this toolchain. In search 6.2% of views change planes, nearly all eight
+orientations at once; summed from nothing that read half as many rows again as the carries, and
+the view cache serves 99.8% of them. What is left of the 10%: about 4% the pieces' addressing,
+which master's layout through the same code did not avoid (0.94); 2% key changes; 3.5% the larger
+table, 28 MB for eight planes. Two orientations a slice, addresses worked out first, interleaved
+planes, the cache written by the carry, the changed view in the same carry, a held-back write and
+prefetching each gained nothing or lost.
+
+At E19's 205 a doubling 0.90 costs about 31 Elo, at E144's four to seven a point 40 to 70: eight
+planes must win that at equal nodes. Not tried: a 6x6-only table (E127, about 1.5%), planes only
+for the commonest tokens, which the trainer would have to fit under.
+
+## E199: fourteen search changes measured before any was played, and where a deep search's nodes go now
+
+**Verdict:** Measurement. Fourteen candidate changes were each counted against a gate fixed
+beforehand and none cleared it as proposed; the counts found ProbCut's shallow searches to be 23%
+of a search to depth 17 and 30% of one to depth 18, which E200 played and lost on. **Area:** search.
+
+With the search queue's tests ending level, ten readers each took one lens to the code and the log
+and returned 35 candidates, 14 lines once merged. For each a sceptic fixed one form and a numeric
+gate, and a builder measured a counting copy that benches as master, or the patch, on E108's 110
+positions or on Yapper's own games in order (`external/build/dive1209`, full tables in
+`external/experiments/E199.md`). Exact and worth nothing to measure: the road-answer filter kept on
+in the last-stone phase (0 of 21.7M turned-away moves failed to lose; time to depth 13 on endgame
+positions 1.004 of master's), and the count's result as a floor where the mover can end the game
+(it would change 0.04% of leaf-search calls). No saving: ProbCut at nodes that must answer a road
+(0.982 of the nodes to depth 16, no trend), a failed ProbCut putting back the table entry it
+replaced (1.2% of nodes at stake), a second ply off late road replies at either kind of road node,
+a wider or a moving aspiration window (1.001 on held-out games), replies that miss a standing road
+by spread scored without a search (exact, 1.1% slower to depth 13). No information: a table cutoff
+made a killer cuts 0.60 as often as the killer it displaces; continuation history four plies back
+carries a tenth to a fifth of what plies 1 and 2 do; cutting continuation history back each search
+raised nodes 1.4%; reverse futility is overruled by the node's own table bound at 4 returns in
+100,000, and its returns claim too little, not too much. A count of new correction keys could not
+tell the slot that gained 49 from the one that gained 5, so it ranked nothing. Three of these
+gates could not have seen a gain (a shadow order always ranks behind the order that built the
+tree; nodes to depth 11 do not see the main history's own cut), so a table cutoff's credit to
+history and the continuation cut are unmeasured, not refuted.
+
+E108's census on today's master: the share under late road replies is 20% to 27% where it was 24%
+to 44% before E109, singular's excluded searches hold a flat tenth, and ProbCut's shallow searches
+climb from 1.9% of a search to depth 10 to 12.0% at 14, 23.1% at 17 and 29.6% at 18, where E115
+had sampled 2%. Searched 6 plies down for 4 from depth 10 they cost a fifth as much a try and cut
+as often: 0.984 of master's nodes to depth 14, 0.935 to 15, 0.893 to 16, 0.844 to 17 and 0.823 to
+19. Against that, its cuts at depths 10 to 15 are wrong 2.36 times a thousand to master's 1.14,
+which failed its gate, and to depth 14 it reports 356 forced roads of 720 where master reports
+366. It was queued on the user's word as E200.
+
+## E200: ProbCut's shallow search 6 plies down from depth 10
+
+**Verdict:** Not kept, failed at 3,090 games on -11.5 +/- 7.6 at 8+0.08 on [-5, 0], LLR -2.98.
+**Area:** search.
+
+E199's census put ProbCut's shallow searches at 23% of a search to depth 17, climbing six points a
+ply. From `ProbcutDeepDepth` (10) the node is searched `ProbcutDeepReduction` (6) plies shallower
+for 4 (`external/build/dive1209/probcut-deep`); the standard bench, at depth 9, cannot see it and
+reads master's 932392, and `bench 14` reads 15,478,034 to master's 19,077,243. On E108's 110
+positions it took 0.984 of master's nodes to depth 14, 0.893 to 16, 0.844 to 17 and 0.823 to 19,
+from shallow searches a fifth the cost that cut as often. It went on as an override of two gates
+set before it was measured: its cuts at depths 10 to 15 were wrong 2.36 times a thousand to
+master's 1.14, against a limit of one and a half times, and at the depths 8+0.08 reaches most of
+its saving was a side effect, a store 6 plies short no longer displacing the node's table entry.
+To depth 14 it reported 356 forced roads of 720 to master's 366; to depth 17, 219 of 360 to 221.
+
+The screen was non-regression at 8+0.08 with a pass to go to 30+0.3 on [0, 5], the route for a
+saving that grows with depth. Against master: +615 -717 =1758, pairs [57, 421, 687, 327, 53], no
+forfeit. The accuracy gate was right and the node count was not: at the depth this clock plays the
+change saves 2% of the nodes and pays for it in sight, as E116 did. It was never played at
+30+0.3, where its saving is. A fail at the screen stands.
+
+## E201: the continuation row two plies back unread
+
+**Verdict:** Not kept, failed at 1,752 games on -14.3 +/- 10.4 at 8+0.08 on [0, 5], LLR -2.97.
+**Area:** search.
+
+E162's continuation history adds two rows to a move's score at one weight, `ContWeight` 16: the
+row of the move a ply back and the row of the move two plies back. Neither had been tuned. With
+the weight split in a tune build (`ContWeight2` for the second row, master's bench at 16 and 16),
+four settings were screened against master at 100,000 nodes a move over 1,000 games each, with
++12 set beforehand as the bar for an SPRT:
+
+| Setting | Elo |
+|---|---|
+| both rows at 32 | -16.3 +/- 16.3 |
+| both rows at 8 | +8.3 +/- 16.6 |
+| a ply back at 32, two back at 16 | +1.4 +/- 16.2 |
+| a ply back at 16, two back unread | +14.3 +/- 16.8 |
+
+The last cleared the bar and was built with `ContWeight2` 0, the table still kept up
+(`external/build/dive1209/cont2-off`, bench 966126 in plain, TUNE=on and release). Against master
+at 8+0.08: +389 -461 =902, pairs [44, 232, 382, 188, 30], no forfeit.
+
+The screen and the clock disagree by 28.6, near three of their joint standard errors before
+allowing that the setting was the highest of four. Some of it is that choice, and the rest is
+either chance or the row being worth more at five times the nodes; nothing here tells them apart.
+A screen at 100,000 nodes of a setting picked as the best of several is not a reason for an SPRT
+at +12. The row two plies back stays read, and the weights stay where E162 put them. A fail at the
+screen stands.
+
+## E202: a trainer that leaves the games on disk, and gen 19's first full fit
+
+**Verdict:** The trainer is kept: `nntrain --stream` fits from files it reads a block at a time,
+the same network byte for byte where the two can be compared, and within 0.0001 of the in-memory
+fit where they cannot. The fit of all of gen 19 is kept as 6x6's network: ahead of master on
+every yardstick, it **PASSED** at 8+0.08 on +28.0 +/- 12.7 over 1,282 games and at 30+0.3 on
++17.7 +/- 9.9 over 1,670. **Area:** data, network.
+
+`nntrain` held every game in memory, 2.8 GB and 1.74 GB a GB of games, so E194's a5 at 7.8 GB of
+games was about all this machine fits and gen 19's 53 GB is seven times that. With `--stream` it
+keeps only an index, 24 bytes a game. Reading counts each file and lets it go; an epoch then
+takes the files in a new order, not the games, and a block reads its own files as it makes their
+positions, which are shuffled within the block as before. `--held n` scores one held-out game in
+n: one game in 16 of every file still stays out of the fit, but a sixteenth of 8.7B positions made
+whole would not fit either. `--resume` leaves `fit.ckpt` in the output folder as each epoch ends
+(weights, both moments, the running mean, the step and the shuffle's state), and a fit started
+again with the same arguments goes on from it. Three things only this many files showed went too:
+a search of every earlier path for each path listed, each file's index started at 4,096 games and
+cut back (81 KB of the heap a file, 15 GB over 190,000), and a 16 MB buffer for every file read.
+
+Gates, on lists of the pilot's files, each a compare of `net6.bin`:
+
+| Gate | Result |
+|---|---|
+| No new flag, 3 blocks, against a4b785c's trainer | same bytes, same log |
+| One block streamed against the same block in memory | same bytes |
+| Streamed over 7 blocks: with `--resume`, with `--held 8`, and run twice | same bytes |
+| Killed in its third epoch, the process seen gone, started again | same bytes as never stopped |
+| a5p's list (186M positions, 12 blocks an epoch), files shuffled against games shuffled | 0.488346 and 0.479072 against results, to 0.488448 and 0.479193 in memory |
+
+The last is the only one that is not an identity, since an epoch's order differs: the streamed
+fit is within 0.0009 of the in-memory one's loss against results at every epoch, within 0.0002
+from the fifth on, and 0.0001 better at the end, inside what two seeds differ by. Bench 932392, unchanged; the engine is not touched.
+
+**The fit.** All of gen 19, the pilot's five arms and kinds with the main run: 189,536 files, 53.1
+GB, 7,161,589,666 positions to fit after the 1 in 16 held out and the positions a fit never takes.
+From scratch on master's 6x6 recipe unchanged (E134's: 16 epochs, lambda 0.7, decay 0.01, smooth
+4, seed 0), so the data is the one change, in blocks of 48M with one held-out game in 32 scored.
+Read in 5.1 minutes, then 15.8 hours at 2.0M positions a second on the RTX 3070, 59 minutes an
+epoch, at 10.5 GB. A first start was lost 47 minutes in to a restart by Windows Update, before any
+checkpoint; the fit reported is the one started again from nothing.
+
+Against results on its own held-out games it fell every epoch, 0.472463 after the first to
+0.458290 after the sixteenth, by 0.0005 in the last, and the averaged network reads 0.481189 held
+out and 0.457626 against results. Those games are gen 19's, so they are no comparison with an
+earlier fit. The yardsticks are: E194's seven lists, held-out games alone, against results.
+
+| Yardstick | master | a5 | this fit | to master |
+|---|---|---|---|---|
+| normal games of gens 16 and 17 | 0.439412 | 0.439090 | 0.437296 | -0.0021 |
+| pilot at 20k | 0.451577 | 0.451253 | 0.449187 | -0.0024 |
+| pilot at 10k | 0.463679 | 0.462980 | 0.461514 | -0.0022 |
+| pilot at 5k | 0.478290 | 0.477326 | 0.476798 | -0.0015 |
+| pilot at 10k, no random move | 0.462777 | 0.462093 | 0.460577 | -0.0022 |
+| pilot at 10k, second choice | 0.457512 | 0.456789 | 0.455424 | -0.0021 |
+| kinds | 0.494868 | 0.494288 | 0.487811 | -0.0071 |
+
+It leads master on all seven, and a5, the pilot's best in play, on all seven: by 0.0005 at 5k,
+a5's own budget, by 0.0014 to 0.0021 on the other normal lists and by 0.0065 on the kinds. The
+first row says most: master was fitted on gens 16 and 17 and this network has seen no game of
+either. The engine reads the fit's positions at a mean of
+0.88 hundredths from it and 6 at worst, where the pilot's fits read 0.55 to 0.66 and 2 to 4.
+
+With the network in place of master's 6x6 one the bench is 1007614
+(`external/build/gen19/stream/eng`). Against master 984f313 at 8+0.08 on [0, 5], matchq #72, it
+PASSED at 1,282 games on +28.0 +/- 12.7, LLR 2.95: +357 -254 =671, pairs [25, 124, 254, 199, 39],
+no forfeit. At 30+0.3 on [0, 5], matchq #73, it PASSED at 1,670 games on +17.7 +/- 9.9, LLR 2.98:
++375 -290 =1005, pairs [15, 180, 373, 239, 28], no forfeit. One fit, so the numbers are this
+fit's and not the recipe's.
+
+Kept: `nets/net6.bin` is this network. `make check` passes with it, and the bench is 1007614
+from the plain, release and tune builds. Not tried: more epochs, though the loss was still
+falling at the sixteenth, and the main run's 5.25B without the pilot's.
+
+## E203: a second network asked only near a bar, and a unit that reads a square's row and column
+
+**Verdict:** Measurement; nothing in `src/` changed. A better evaluation is worth what it is worth
+only where it lands near the bar the search compares it with. A second network asked at a stand
+pat within 50 of beta, 3.6% of nodes, PASSED at 8+0.08 on E91's two networks at +22.8 +/- 11.4
+over 1,664 games, where the wider of them at every node had been +8.8. No second tier far better
+than gen 19's network was found: by these numbers the rule is worth +20 to +60 with a wider
+network fitted on gen 19, a generation of data again and not a step past the architecture.
+**Area:** network, search.
+
+Gen 19's fit is worth about 30 (E202), and the question put was what could be worth far more.
+Everything ran in `external/build/e203` on a scratch copy of master's source, bench 932392 with
+every hook off. The full record is `external/experiments/E203.md`.
+
+**The frontier.** Master against itself at fixed nodes, 400 games a leg: 500,000 against 250,000
+is +178.3 +/- 25.7 and 2,000,000 against 1,000,000 is +156.6 +/- 26.1, so 1% of speed is 2.2 to
+2.6. Every shape tried in an engine (E91, E139, E155 to E157, E198) gained at equal nodes about
+what its speed cost: a heavier evaluation at every node moves along one line, not off it.
+
+**Dead ends.** A search that learns E129's deep network from a few hundred of its answers inside
+one tree takes 3.7% of the NNUE's leftover against a 20,000-node search at best, where the deep
+network takes 17.0%, and one model over every tree under 1% (3.5M evaluations of 42 games'
+searches, both networks on each). Gen 19's network averaged with master's at every evaluation
+against gen 19's alone: -3.5 +/- 24.6 over 398 games at 100,000 nodes. From #68's PTN, syntaks
+reaches Yapper's depth on 2.4 times fewer nodes: the gap is judgement a node.
+
+**Two tiers.** A search asks an evaluation which side of a bar it is on (beta at a stand pat, beta
+plus RFP's margin in the main search, beta at the null move's and ProbCut's gates), and only 13%
+of evaluations land within 50 of theirs, 25% within 100 (120M nodes counted). So a first network
+answers every evaluation and a second, heavier one is asked only near the bar; the table and the
+evaluation cache keep the first's word. At equal nodes, each row against the first network alone:
+
+| Second tier | Asked | Computed at | Elo |
+|---|---|---|---|
+| E129's deep network, 20,000 nodes, 200 games | within 100 of any bar | 8.9% of nodes | +212.4 +/- 46.5 |
+| | at a random 17% of the same places | 7.2% | +27.9 +/- 39.5 |
+| | within 100 of any bar, 100,000 nodes | | +165.2 +/- 52.7 (122 games) |
+| E91's 128 filters over its 64, 100,000 nodes, 400 games | at every evaluation | all | +78.6 +/- 28.1 |
+| | within 100 of any bar | 11.6% | +79.5 +/- 26.3 |
+| | within 50 of any bar | 6.8% | +76.8 +/- 27.9 |
+| | within 25 of any bar | 3.9% | +28.7 +/- 26.5 |
+| | only at a stand pat within 100 | 4.4% | +54.3 +/- 27.2 |
+| | only at a stand pat within 50 | 2.4% | +44.5 +/- 27.1 |
+| | only where RFP is about to stop a node | 4.8% | -1.7 +/- 24.4 |
+| | at a random 14% of the same places | 6.8% | +4.3 +/- 28.2 |
+
+A better evaluation is worth what it is worth near the bar, and nothing elsewhere. E139 closed a
+second level computed only near a bound by counting, taking the margin to be the size of the
+correction, 100 to 150; in play the margin a near pair needs is 50.
+
+**On a clock.** A network built to be carried a move at a time is dear to ask now and then: an ask
+of the 128 costs 1.2 node-times at a stand pat, its frames made from the nearest ancestor that has
+one and its rows cold, so the stand-pat rule at 50 runs at 0.960 of the 64 alone with the 128
+computed at 3.6% of nodes, where the 128 at every node runs at 0.828. Matchq #74, `e91tier5.exe
+tier:10:50:2` against the same binary as `tier:0:0`, 8+0.08 on [0, 5], the 12k book, seed 2035:
+PASSED at 1,664 games on **+22.8 +/- 11.4**, +495 -386 =783, pairs [34, 181, 313, 250, 54], LLR
+2.96, no forfeit. E91's 128 at every node was +8.8 +/- 24.8 on a clock. The pair is two
+generations old and stands for the rule, not for something to ship. `TODO(engine):` its test at
+30+0.3 on [0, 5], matchq #75, for whether the rule holds as the clock grows.
+
+**The cross unit.** In the lab (`nnue_lab.py` on `teach8`, the control 0.496630 held out and
+0.450086 against results) a unit for every square, made from what one small network says of it
+over its whole row and over its whole column, reads -71.9 ten-thousandths held out and -102.7
+against results joined through a layer of 32, and -45.1 and -67.2 joined by products: the best
+single units the lab has read (3x3 windows -39.0, E155's line products -31.4). A line's reading
+depends on its six squares alone, so an engine can keep it by contents. In the scratch search, in
+floating point, 20,000 nodes and 400 games against the lab's control:
+
+| Network | Asked | Computed at | Elo |
+|---|---|---|---|
+| cross joined through 32 | at every evaluation | all | +225.0 +/- 36.8 |
+| | within 100 of any bar | 10.7% of nodes | +172.8 +/- 31.5 |
+| | within 50 of any bar | 6.3% | +102.8 +/- 31.9 |
+| | only at a stand pat within 50 | 2.6% | +75.0 +/- 28.9 |
+| cross joined by products | at every evaluation | all | +130.9 +/- 34.0 |
+| | within 100 of any bar | 10.8% | +87.8 +/- 28.6 |
+| | only at a stand pat within 50 | 2.5% | +92.5 +/- 31.2 |
+| the control over the product network, against that network alone | only at a stand pat within 50 | 2.2% | -49.8 +/- 29.6 |
+
+Three Elo a ten-thousandth for both joins: the lab's ranking of shapes is a ranking in play. The
+margin a second tier needs grows with how far it stands from the first.
+
+**Over gen 19's network the lab does not carry over.** On teach8's held-out positions gen 19's
+network reads 0.431147 against results, the lab's best 0.439816 and its control 0.450086, where
+the teacher reads 0.426357: what a shape gains in the lab is what it learns faster from 24M
+positions. Fits on gen 19's filters held still, played against gen 19's own integers:
+
+| Fitted on teach8 over gen 19's filters | Asked | Nodes | Elo |
+|---|---|---|---|
+| the head alone, to the teacher's label | at every evaluation | 20,000 | -52.5 +/- 29.8 |
+| the product cross unit and the head | at every evaluation | 20,000 | -42.8 +/- 26.9 |
+| | within 100 of any bar (9.6% of nodes) | 100,000 | -9.6 +/- 27.7 |
+| | at a stand pat within 50 (1.8%) | 100,000 | +10.8 +/- 15.6 (1,000 games; the first 400 read +27.9) |
+
+The teacher's label is the worse target for a network that has read 7B positions, though the
+teacher is the better judge, and with results in the target the unit overfits 22M positions in two
+epochs. The ask as an engine would make it (pools off gen 19's own frame, lines kept by contents
+as 16 bits a number) costs 8 node-times in the prototype, about 3 in integers by estimate, since a
+line is new at an ask far more often (0.56 an ask) than at every evaluation (0.07): 0.78 of the
+speed at 3.5% of nodes. It went to no clock. What the unit would add to a network fitted on
+billions needs it in `nntrain`, and was not begun.
+
+**What it comes to.** By the stand-pat rule a second tier worth G at equal nodes and costing c
+node-times an ask is worth about 0.55 G - 9 c on a clock when the tiers stand near each other, and
+the pair is inside that (43 - 10 against 22.8 +/- 11.4): +20 to +35 for 128 filters, +10 to +60
+for 256 and a larger head, by what gen 19's data does for width. Every shape that won at equal
+nodes and lost its gain to speed (E91, E156, E157) is a second tier to price again.
+`TODO(engine):` the user's to decide: two tiers in master (a second network slot, the margin in
+`src/tune.h`, invariants 12, 14 and 16 held for both networks) with a wider network fitted on gen
+19 as the second; and whether the cross unit goes into `nntrain` to be read at scale.
 
 ## Mistakes worth not repeating
 

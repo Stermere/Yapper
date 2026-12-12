@@ -306,3 +306,5 @@ fit in memory, where the positions made from them, at about 80 bytes each, would
 replayed once when it is read, to count what the fit takes from it, and then again whenever its
 block comes round: an epoch shuffles the games and makes their positions a block at a time, on
 every thread, each game's into slots its count fixes, so a fit is the same whatever the threads.
+With `--stream` not even the games stay: only where each is in its file, and an epoch shuffles
+the files, so a block reads its own from disk and lets them go.

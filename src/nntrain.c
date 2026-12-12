@@ -11,7 +11,9 @@
  *
  * The games stay in memory as the files hold them, at 4 bytes a ply, and positions are made from
  * them a block at a time while the fit runs, so what a fit can read is bounded by its games, not
- * by the 80 bytes a position takes once made. */
+ * by the 80 bytes a position takes once made. With --stream not even the games stay: each epoch
+ * takes the files in a new order, and a block's files are read from disk while its positions are
+ * made, so only the index of the games and the held-out positions scored stay in memory. */
 #include "nntrain.h"
 
 #include <math.h>
@@ -129,7 +131,8 @@ typedef struct NTFile {
 /* A game the fit trains on. `key` is its listing and its place in its file, and every draw of a
  * position (keep, --share) is made from it, so no draw depends on threads or blocks. */
 typedef struct NTGame {
-    const u8 *at; /* its header, in its file's bytes */
+    u64 at; /* where its header is in its file, which a fit streaming its files holds only briefly
+             */
     u64 key;
     u16 count; /* positions the fit takes from it */
     u8 size;
@@ -146,7 +149,8 @@ typedef struct NTListing {
     NTGroup groups[NT_GROUPS]; /* the listing's own, which the loader's then take in order */
     int group_count;
     bool groups_full, ok;
-    u32 sizes; /* a bit for each size of its held-out positions */
+    u32 sizes;     /* a bit for each size of its held-out positions */
+    u64 file_size; /* as a streaming fit read it, for its file once every listing is counted */
 } NTListing;
 
 typedef struct NTLoader {
@@ -173,6 +177,14 @@ typedef struct NTLoader {
     u64 game_count, positions, features; /* the training games, and the positions they give */
     u64 block_size;                      /* positions a block holds at most */
     u32 *perm;                           /* the games in this epoch's order */
+    /* --stream: files are read a block at a time, and an epoch shuffles whole listings, whose
+     * games are loader->games[starts[i], starts[i + 1]), not games, so a block reads only its own
+     * files. Its positions are still shuffled within the block. */
+    bool stream;
+    u64 *starts;
+    /* One held-out game in this many is scored. Every held-out game stays out of the fit, but on
+     * billions of positions a sixteenth of them, made whole, would not fit in memory. */
+    u64 held_every;
 } NTLoader;
 
 /* Filters, then bias, skip and head, in one array so the optimiser can walk it as one. */
@@ -199,14 +211,15 @@ typedef struct NTJob {
 
 /* A set starts small: every listing keeps one for its held-out positions until the listings are
  * put together, and Windows charges a block of this size in full whether or not it is used, so
- * tens of thousands of files at a megabyte each once asked for more than the machine has. */
+ * tens of thousands of files at a megabyte each once asked for more than the machine has, and
+ * 190,000 at 90 KB each did again. */
 static void set_add(NTSet *set, const NTSample *sample, const u16 *features) {
     if (set->count == set->capacity) {
-        set->capacity = set->capacity ? set->capacity * 2 : 1 << 10;
+        set->capacity = set->capacity ? set->capacity * 2 : 1 << 6;
         set->samples  = realloc(set->samples, set->capacity * sizeof(NTSample));
     }
     if (set->feature_count + SQUARE_COUNT > set->feature_capacity) {
-        set->feature_capacity = set->feature_capacity ? set->feature_capacity * 2 : 1 << 15;
+        set->feature_capacity = set->feature_capacity ? set->feature_capacity * 2 : 1 << 11;
         set->features         = realloc(set->features, set->feature_capacity * sizeof(u16));
     }
     if (!set->samples || !set->features) {
@@ -628,6 +641,7 @@ static struct {
     double started, written, read_at, train_at, averaged[2];
     bool scored;
     int file, files, epoch, epochs, losses;
+    bool resumable; /* --resume: a fit that stopped can be started again where an epoch ended */
     u64 positions, step, steps;
     double loss[NT_STATUS_EPOCHS][3];
 } Status;
@@ -681,6 +695,9 @@ static void status_write(bool now, int code) {
     if (Status.scored) {
         fprintf(f, ", \"averaged\": [%.6f, %.6f]", Status.averaged[0], Status.averaged[1]);
     }
+    if (Status.resumable) {
+        fprintf(f, ", \"resumable\": true");
+    }
     if (code >= 0) {
         fprintf(f, ", \"finished\": true, \"code\": %d", code);
     }
@@ -732,6 +749,13 @@ static bool nt_read_file(NTFile *f) {
         return false;
     }
     u64 capacity = 1 << 24, size = 0;
+    /* A small file's own size and one byte, so it is read into what it needs: a streaming fit
+     * reads every file again each epoch, and cutting 16 MB down each time left the heap in
+     * pieces. A file that says nothing, or 16 MB and more, is read as before. */
+    struct stat known;
+    if (stat(f->path, &known) == 0 && known.st_size > 0 && (u64)known.st_size < capacity) {
+        capacity = (u64)known.st_size + 1;
+    }
     u8 *bytes = malloc(capacity);
     while (bytes) {
         size += fread(bytes + size, 1, capacity - size, in);
@@ -760,7 +784,7 @@ static bool nt_read_file(NTFile *f) {
 
 typedef struct NTCount {
     NTListing *listing;
-    bool held;
+    bool held, scored;
     u16 count;
     u64 features;
 } NTCount;
@@ -770,6 +794,9 @@ typedef struct NTCount {
 static void nt_count_visit(const Board *b, const DataGame *game, int ply, void *context) {
     NTCount *c = context;
     if (c->held) {
+        if (!c->scored) {
+            return;
+        }
         NTListing *l = c->listing;
         NTSample sample;
         u16 features[SQUARE_COUNT];
@@ -787,15 +814,49 @@ static void nt_count_visit(const Board *b, const DataGame *game, int ply, void *
 /* Replays a listing's games once, for what each gives the fit. A game is held out by its place in
  * its own file, so it is held out whatever else a fit reads, and two fits that share a file are
  * scored on the same games of it. */
-static bool nt_count_listing(const NTLoader *loader, int index) {
-    NTListing *l    = &loader->listings[index];
-    const NTFile *f = &loader->files[l->file];
-    const u8 *at    = f->bytes;
-    const u8 *end   = f->bytes + f->size;
+static bool nt_count_listing(const NTLoader *loader, int index, const NTFile *f) {
+    NTListing *l  = &loader->listings[index];
+    const u8 *at  = f->bytes;
+    const u8 *end = f->bytes + f->size;
     static _Thread_local DataGame game;
+    /* Room for every game the file holds, counted from the headers first. Starting at 4,096
+     * games and cutting back left a hole a file that the next could not use, and gen 19's
+     * 190,000 files came to more than the machine has. */
+    u64 most = 0;
+    for (const u8 *h = at; (u64)(end - h) >= sizeof(DataHeader); most++) {
+        DataHeader head;
+        memcpy(&head, h, sizeof(head));
+        if (head.magic != DATA_MAGIC || head.plies > DATA_MAX_PLIES) {
+            break;
+        }
+        h += sizeof(DataHeader) + (u64)head.plies * sizeof(DataPly);
+    }
+    if (most > l->game_capacity) {
+        NTGame *room = realloc(l->games, most * sizeof(NTGame));
+        if (!room) {
+            printf("out of memory\n");
+            return false;
+        }
+        l->games         = room;
+        l->game_capacity = most;
+    }
     for (u64 place = 0;; place++) {
         const NTRead read = nt_game_at(at, end, &game);
         if (read == NT_END) {
+            /* Cut to what it holds: the held-out games' room in the one, and the last doubling
+             * in the others. */
+            NTGame *games = realloc(l->games, (l->game_count ? l->game_count : 1) * sizeof(NTGame));
+            NTSample *samples =
+                realloc(l->held.samples, (l->held.count ? l->held.count : 1) * sizeof(NTSample));
+            u16 *features =
+                realloc(l->held.features,
+                        (l->held.feature_count ? l->held.feature_count : 1) * sizeof(u16));
+            l->games                 = games ? games : l->games;
+            l->held.samples          = samples ? samples : l->held.samples;
+            l->held.features         = features ? features : l->held.features;
+            l->game_capacity         = games ? l->game_count : l->game_capacity;
+            l->held.capacity         = samples ? l->held.count : l->held.capacity;
+            l->held.feature_capacity = features ? l->held.feature_count : l->held.feature_capacity;
             return true;
         }
         if (read == NT_BAD) {
@@ -803,7 +864,9 @@ static bool nt_count_listing(const NTLoader *loader, int index) {
             return false;
         }
         const u64 key = (u64)index << 32 | place;
-        NTCount c     = {.listing = l, .held = place % NT_HOLD_OUT == 0};
+        NTCount c     = {.listing = l,
+                         .held    = place % NT_HOLD_OUT == 0,
+                         .scored  = place % (NT_HOLD_OUT * loader->held_every) == 0};
         if (!nt_play(&game, key, loader->keep, nt_count_visit, &c)) {
             printf("%s: game %llu has an illegal move\n", f->path, (unsigned long long)place);
             return false;
@@ -818,7 +881,8 @@ static bool nt_count_listing(const NTLoader *loader, int index) {
                 }
                 l->games = grown;
             }
-            l->games[l->game_count++] = (NTGame){at, key, c.count, game.header.size};
+            l->games[l->game_count++] =
+                (NTGame){(u64)(at - f->bytes), key, c.count, game.header.size};
             l->positions += c.count;
             l->features += c.features;
         }
@@ -839,9 +903,16 @@ static void nt_read_job(void *argument) {
     for (int i; (i = atomic_fetch_add(job->next, 1)) < count; atomic_fetch_add(job->done, 1)) {
         if (job->files) {
             loader->files[i].ok = nt_read_file(&loader->files[i]);
-        } else {
+        } else if (!loader->stream) {
             NTListing *l = &loader->listings[i];
-            l->ok        = l->first >= 0 || nt_count_listing(loader, i);
+            l->ok        = l->first >= 0 || nt_count_listing(loader, i, &loader->files[l->file]);
+        } else {
+            /* A copy of its own: two listings of one file may be counted at once. */
+            NTListing *l = &loader->listings[i];
+            NTFile f     = {.path = loader->files[l->file].path};
+            l->ok        = l->first >= 0 || (nt_read_file(&f) && nt_count_listing(loader, i, &f));
+            l->file_size = f.size;
+            free(f.bytes);
         }
     }
 }
@@ -905,6 +976,10 @@ static bool nt_merge(NTLoader *loader) {
     }
     for (int i = 0; i < loader->listing_count; i++) {
         NTListing *src = ls[i].first >= 0 ? &ls[ls[i].first] : &ls[i];
+        if (loader->stream) {
+            loader->starts[i]              = loader->game_count;
+            loader->files[ls[i].file].size = src->file_size;
+        }
         int map[NT_GROUPS];
         for (int g = 0; g < src->group_count; g++) {
             map[g] = group_in(loader->groups, &loader->group_count, &loader->groups_full,
@@ -935,6 +1010,9 @@ static bool nt_merge(NTLoader *loader) {
             src->held.samples  = NULL;
             src->held.features = NULL;
         }
+    }
+    if (loader->stream) {
+        loader->starts[loader->listing_count] = loader->game_count;
     }
     return true;
 }
@@ -969,7 +1047,11 @@ static void nt_gather_checks(NTLoader *loader) {
         if (l->first >= 0 || !(l->sizes & open)) {
             continue;
         }
-        const NTFile *f = &loader->files[l->file];
+        NTFile streamed = {.path = loader->files[l->file].path};
+        if (loader->stream && !nt_read_file(&streamed)) {
+            continue;
+        }
+        const NTFile *f = loader->stream ? &streamed : &loader->files[l->file];
         const u8 *at    = f->bytes;
         for (u64 place = 0; nt_game_at(at, f->bytes + f->size, &game) == NT_GAME; place++) {
             if (place % NT_HOLD_OUT == 0 && (open >> game.header.size & 1)) {
@@ -977,6 +1059,7 @@ static void nt_gather_checks(NTLoader *loader) {
             }
             at += sizeof(DataHeader) + (u64)game.header.plies * sizeof(DataPly);
         }
+        free(streamed.bytes);
     }
 }
 
@@ -989,27 +1072,51 @@ static bool nt_load(NTLoader *loader, char **paths, int path_count, int threads)
         printf("out of memory\n");
         return false;
     }
+    /* Each path's file by a hash of the path: a search of the files so far for every path was
+     * tens of billions of comparisons on the 190,000 files of gen 19. */
+    u64 slots = 64;
+    while (slots < (u64)path_count * 2) {
+        slots *= 2;
+    }
+    int *slot    = malloc(slots * sizeof(int));
+    int *listing = malloc(((size_t)path_count + 1) * sizeof(int)); /* a file's first listing */
+    if (!slot || !listing) {
+        printf("out of memory\n");
+        return false;
+    }
+    memset(slot, 0xFF, slots * sizeof(int));
     for (int i = 0; i < path_count; i++) {
-        int f = 0;
-        while (f < loader->file_count && strcmp(loader->files[f].path, paths[i]) != 0) {
-            f++;
+        u64 h = 0xCBF29CE484222325ULL;
+        for (const char *c = paths[i]; *c; c++) {
+            h = (h ^ (u8)*c) * 0x100000001B3ULL;
         }
-        if (f == loader->file_count) {
+        h = nt_mix(h) & (slots - 1);
+        while (slot[h] >= 0 && strcmp(loader->files[slot[h]].path, paths[i]) != 0) {
+            h = (h + 1) & (slots - 1);
+        }
+        if (slot[h] < 0) {
+            slot[h]                                  = loader->file_count;
+            listing[loader->file_count]              = i;
             loader->files[loader->file_count++].path = paths[i];
         }
+        const int f  = slot[h];
         NTListing *l = &loader->listings[i];
         l->file      = f;
-        l->first     = -1;
-        for (int j = 0; loader->keep == 1 && j < i; j++) {
-            if (loader->listings[j].file == f && loader->listings[j].first < 0) {
-                l->first = j;
-                break;
-            }
+        l->first     = loader->keep == 1 && listing[f] != i ? listing[f] : -1;
+    }
+    free(slot);
+    free(listing);
+    loader->listing_count = path_count;
+    if (loader->stream) {
+        loader->starts = malloc(((size_t)path_count + 1) * sizeof(u64));
+        if (!loader->starts) {
+            printf("out of memory\n");
+            return false;
         }
     }
-    loader->listing_count = path_count;
-    if (!nt_read_all(loader, threads, true) || !nt_read_all(loader, threads, false) ||
-        !nt_merge(loader)) {
+    /* A streaming fit reads each file as it counts it, and lets it go. */
+    if ((!loader->stream && !nt_read_all(loader, threads, true)) ||
+        !nt_read_all(loader, threads, false) || !nt_merge(loader)) {
         return false;
     }
     nt_gather_checks(loader);
@@ -1059,10 +1166,69 @@ static void nt_make_job(void *argument) {
         const NTFile *f = &loader->files[loader->listings[g->key >> 32].file];
         m.end           = m.sample_at + g->count;
         m.over          = false;
-        job->ok         = nt_game_at(g->at, f->bytes + f->size, &game) == NT_GAME &&
+        job->ok         = f->bytes && g->at < f->size &&
+                  nt_game_at(f->bytes + g->at, f->bytes + f->size, &game) == NT_GAME &&
                   nt_play(&game, g->key, loader->keep, nt_make_visit, &m) && !m.over &&
                   m.sample_at == m.end;
     }
+}
+
+typedef struct NTStreamJob {
+    NTLoader *loader;
+    const int *files;
+    int count;
+    atomic_int *next;
+} NTStreamJob;
+
+static void nt_stream_job(void *argument) {
+    NTStreamJob *job = argument;
+    for (int i; (i = atomic_fetch_add(job->next, 1)) < job->count;) {
+        NTFile *f = &job->loader->files[job->files[i]];
+        f->ok     = nt_read_file(f);
+    }
+}
+
+/* A streaming fit's files for games perm[from, to), read on every thread, or with `read` false
+ * let go again. The epoch's order keeps a listing's games together, so these are few. */
+static bool nt_stream_block(NTLoader *loader, u64 from, u64 to, int threads, bool read) {
+    static int *files;
+    if (!files && !(files = malloc((size_t)loader->file_count * sizeof(int)))) {
+        printf("out of memory\n");
+        return false;
+    }
+    int count = 0, last = -1;
+    for (u64 j = from; j < to; j++) {
+        const int listing = (int)(loader->games[loader->perm[j]].key >> 32);
+        if (listing == last) {
+            continue;
+        }
+        last          = listing;
+        NTFile *f     = &loader->files[loader->listings[listing].file];
+        const bool in = f->bytes != NULL;
+        if (!read && in) {
+            free(f->bytes);
+            f->bytes = NULL;
+        } else if (read && !in && !f->ok) {
+            f->ok          = true; /* marks it listed for this block, until it is read */
+            files[count++] = loader->listings[listing].file;
+        }
+    }
+    if (!read) {
+        return true;
+    }
+    atomic_int next = 0;
+    NTStreamJob jobs[NT_MAX_THREADS];
+    for (int t = 0; t < threads; t++) {
+        jobs[t] = (NTStreamJob){loader, files, count, &next};
+    }
+    run_jobs(jobs, sizeof(NTStreamJob), threads, nt_stream_job);
+    bool ok = true;
+    for (int i = 0; i < count; i++) {
+        NTFile *f = &loader->files[files[i]];
+        ok        = ok && f->ok;
+        f->ok     = false;
+    }
+    return ok;
 }
 
 /* Makes the positions of games perm[from, to) on every thread. Each game's go to slots its count
@@ -1103,7 +1269,13 @@ static bool nt_make_block(NTLoader *loader, u64 from, u64 to, int threads) {
         }
         jobs[t].to = j;
     }
+    if (loader->stream && !nt_stream_block(loader, from, to, threads, true)) {
+        return false;
+    }
     run_jobs(jobs, sizeof(NTMakeJob), threads, nt_make_job);
+    if (loader->stream) {
+        nt_stream_block(loader, from, to, threads, false);
+    }
     block->count         = samples;
     block->feature_count = features;
     for (int t = 0; t < threads; t++) {
@@ -1456,6 +1628,33 @@ static void epoch_games(NTLoader *loader, u64 seed, int epoch) {
         return;
     }
     u64 state = nt_mix(seed ^ (u64)epoch * 0x9E3779B97F4A7C15ULL);
+    if (loader->stream) {
+        /* The listings in a new order, each one's games together and in its file's order: the
+         * block then shuffles their positions, so a batch draws on every file of its block. */
+        static u32 *listings;
+        const u64 count = (u64)loader->listing_count;
+        if (!listings && !(listings = malloc(count * sizeof(u32)))) {
+            printf("out of memory\n");
+            exit(1);
+        }
+        for (u64 i = 0; i < count; i++) {
+            listings[i] = (u32)i;
+        }
+        for (u64 i = count; i > 1; i--) {
+            state           = state * 0xD1342543DE82EF95ULL + 1;
+            const u64 j     = (state >> 16) % i;
+            const u32 t     = listings[i - 1];
+            listings[i - 1] = listings[j];
+            listings[j]     = t;
+        }
+        u64 at = 0;
+        for (u64 i = 0; i < count; i++) {
+            for (u64 g = loader->starts[listings[i]]; g < loader->starts[listings[i] + 1]; g++) {
+                loader->perm[at++] = (u32)g;
+            }
+        }
+        return;
+    }
     for (u64 i = loader->game_count; i > 1; i--) {
         state               = state * 0xD1342543DE82EF95ULL + 1;
         const u64 j         = (state >> 16) % i;
@@ -1489,6 +1688,10 @@ static u64 block_order(const NTLoader *loader, u64 from, u64 to, u64 seed, int e
     for (u64 j = from; j < to; j++) {
         const NTGame *g    = &loader->games[loader->perm[j]];
         const double share = epoch < loader->join[g->size] ? 0.0 : loader->share[g->size];
+        if (!order && share >= 1.0) { /* only counting, and every position is in */
+            count += g->count;
+            continue;
+        }
         for (u64 k = 0; k < g->count; k++) {
             if (in_epoch(g->key * DATA_MAX_PLIES + k, epoch, seed, share)) {
                 if (order) {
@@ -1864,6 +2067,71 @@ static void pack_batch(NTPackJob *jobs, int threads, const NTSet *set, const u32
     run_jobs(jobs, sizeof(NTPackJob), threads, pack_job);
 }
 
+/* With --resume a fit leaves all it carries from one epoch to the next in <out>/fit.ckpt as each
+ * epoch ends, and a fit started again with the same arguments goes on from there to the same
+ * network, byte for byte: a fit on billions of positions takes most of a day, and a machine that
+ * restarts would otherwise lose all of it. */
+#define NT_CHECKPOINT_MAGIC 0x314B43544E59ULL /* "YNTCK1" */
+
+typedef struct NTCheckpoint {
+    u64 magic, count, steps, seed, positions, games, block_size, step, shuffle;
+    u32 epochs, epoch, stream, losses;
+    double loss[NT_STATUS_EPOCHS][3];
+} NTCheckpoint;
+
+static char CheckpointPath[1100];
+
+static bool checkpoint_write(const NTCheckpoint *c, const NTModel *model, const float *m,
+                             const float *v) {
+    char temp[1110];
+    snprintf(temp, sizeof(temp), "%s.tmp", CheckpointPath);
+    FILE *f = fopen(temp, "wb");
+    if (!f) {
+        printf("cannot write %s\n", temp);
+        return false;
+    }
+    const size_t n = (size_t)model->count;
+    const bool ok =
+        fwrite(c, sizeof(*c), 1, f) == 1 && fwrite(model->p, sizeof(float), n, f) == n &&
+        fwrite(m, sizeof(float), n, f) == n && fwrite(v, sizeof(float), n, f) == n &&
+        fwrite(model->q, sizeof(float), n, f) == n && fwrite(model->a, sizeof(float), n, f) == n;
+    if (fclose(f) != 0 || !ok) {
+        printf("cannot write %s\n", temp);
+        return false;
+    }
+    remove(CheckpointPath); /* Windows renames onto nothing only */
+    if (rename(temp, CheckpointPath) != 0) {
+        printf("cannot rename %s\n", temp);
+        return false;
+    }
+    return true;
+}
+
+/* 1 with the fit as it stood, 0 with no file there, and -1 with one that is another fit's. */
+static int checkpoint_read(NTCheckpoint *c, const NTCheckpoint *want, NTModel *model, float *m,
+                           float *v) {
+    FILE *f = fopen(CheckpointPath, "rb");
+    if (!f) {
+        return 0;
+    }
+    const size_t n = (size_t)model->count;
+    const bool ok =
+        fread(c, sizeof(*c), 1, f) == 1 && c->magic == want->magic && c->count == want->count &&
+        c->steps == want->steps && c->seed == want->seed && c->positions == want->positions &&
+        c->games == want->games && c->block_size == want->block_size && c->epochs == want->epochs &&
+        c->stream == want->stream && c->epoch >= 1 && c->epoch <= c->epochs &&
+        c->losses <= NT_STATUS_EPOCHS && fread(model->p, sizeof(float), n, f) == n &&
+        fread(m, sizeof(float), n, f) == n && fread(v, sizeof(float), n, f) == n &&
+        fread(model->q, sizeof(float), n, f) == n && fread(model->a, sizeof(float), n, f) == n;
+    fclose(f);
+    if (!ok) {
+        printf("%s is not this fit's: other games, arguments or build. Move it away to start "
+               "afresh\n",
+               CheckpointPath);
+    }
+    return ok ? 1 : -1;
+}
+
 /* Block by block, the positions of each made while the card waits; within a block the CPU lays
  * out each group of batches while the card works through the one before it. */
 static bool train_gpu(NTModel *model, NTLoader *loader, const double *lambda, int epochs,
@@ -1913,14 +2181,55 @@ static bool train_gpu(NTModel *model, NTLoader *loader, const double *lambda, in
     u64 shuffle     = shuffle_seed(seed);
     NTPackJob jobs[NT_MAX_THREADS];
     Status.steps = steps;
+
+    int first_epoch = 1;
+    float *host_m = NULL, *host_v = NULL;
+    NTCheckpoint mark = {.magic      = NT_CHECKPOINT_MAGIC,
+                         .count      = model->count,
+                         .steps      = steps,
+                         .seed       = seed,
+                         .positions  = loader->positions,
+                         .games      = loader->game_count,
+                         .block_size = loader->block_size,
+                         .epochs     = (u32)epochs,
+                         .stream     = loader->stream};
+    if (CheckpointPath[0]) {
+        host_m = malloc(floats);
+        host_v = malloc(floats);
+        if (!host_m || !host_v) {
+            printf("out of memory\n");
+            return false;
+        }
+        NTCheckpoint was;
+        const int found = checkpoint_read(&was, &mark, model, host_m, host_v);
+        if (found < 0) {
+            return false;
+        }
+        if (found) {
+            if (!gpu_upload(p, model->p, floats) || !gpu_upload(m, host_m, floats) ||
+                !gpu_upload(v, host_v, floats) || !gpu_upload(q, model->q, floats) ||
+                !gpu_upload(a, model->a, floats)) {
+                return false;
+            }
+            step          = was.step;
+            shuffle       = was.shuffle;
+            first_epoch   = (int)was.epoch + 1;
+            Status.losses = (int)was.losses;
+            memcpy(Status.loss, was.loss, sizeof(Status.loss));
+            Status.step = step;
+            printf("carrying on after epoch %u of %d, from %s\n", was.epoch, epochs,
+                   CheckpointPath);
+        }
+    }
     status_phase("training");
-    for (int epoch = 1; epoch <= epochs; epoch++) {
+    for (int epoch = first_epoch; epoch <= epochs; epoch++) {
         Status.epoch = epoch;
         if (!gpu_zero(loss, sizeof(u64))) {
             return false;
         }
         epoch_games(loader, seed, epoch);
-        u64 seen_here = 0;
+        u64 seen_here  = 0;
+        double fit_sum = 0.0;
         for (u64 first = 0, last; first < loader->game_count; first = last) {
             last = block_end(loader, first);
             if (!once || !made) {
@@ -1985,13 +2294,32 @@ static bool train_gpu(NTModel *model, NTLoader *loader, const double *lambda, in
                 Status.step = step;
                 status_write(false, -1);
             }
+            /* Read and cleared a block at a time: the card's sum, 2^32 to a unit of loss in 64
+             * bits, holds 8.8 billion positions at a loss of a half, and an epoch of gen 19 is
+             * 7.6 billion. */
+            u64 part = 0;
+            if (!gpu_download(&part, loss, sizeof(u64)) || !gpu_zero(loss, sizeof(u64))) {
+                return false;
+            }
+            fit_sum += (double)part / 4294967296.0;
         }
-        u64 sum = 0;
-        if (!gpu_download(&sum, loss, sizeof(u64)) || !gpu_download(model->q, q, floats)) {
+        if (!gpu_download(model->q, q, floats)) {
             return false;
         }
         report_epoch(model, loader, lambda, threads, epoch,
-                     (double)sum / 4294967296.0 / (double)(seen_here ? seen_here : 1));
+                     fit_sum / (double)(seen_here ? seen_here : 1));
+        if (CheckpointPath[0]) {
+            mark.epoch   = (u32)epoch;
+            mark.step    = step;
+            mark.shuffle = shuffle;
+            mark.losses  = (u32)Status.losses;
+            memcpy(mark.loss, Status.loss, sizeof(mark.loss));
+            if (!gpu_download(model->p, p, floats) || !gpu_download(host_m, m, floats) ||
+                !gpu_download(host_v, v, floats) || !gpu_download(model->a, a, floats) ||
+                !checkpoint_write(&mark, model, host_m, host_v)) {
+                return false;
+            }
+        }
     }
     return gpu_download(model->p, p, floats) && gpu_download(model->q, q, floats) &&
            gpu_download(model->a, a, floats);
@@ -2021,10 +2349,10 @@ static void report_groups(const NTModel *model, const NTLoader *loader, const do
 static int fit_network(const char *out, int keep, const double *lambda, int epochs, int threads,
                        unsigned long long seed, double rate, bool warm, const char *const *from,
                        int from_count, const double *share, const int *join, double decay,
-                       const double *scale, int smooth, double block, char **paths,
-                       int path_count) {
+                       const double *scale, int smooth, double block, bool stream, int held_every,
+                       bool resume, char **paths, int path_count) {
     if (keep < 1 || epochs < 1 || threads < 1 || threads > NT_MAX_THREADS || rate < 0.0 ||
-        block < 1.0 || block > 4000.0 || decay < 0.0 || decay > 1.0) {
+        block < 1.0 || block > 4000.0 || decay < 0.0 || decay > 1.0 || held_every < 1) {
         printf("bad arguments\n");
         return 2;
     }
@@ -2062,6 +2390,16 @@ static int fit_network(const char *out, int keep, const double *lambda, int epoc
     loader.keep       = keep;
     loader.rate       = rate > 0.0 ? rate : NT_RATE;
     loader.block_size = (u64)(block * 1e6);
+    loader.stream     = stream;
+    loader.held_every = (u64)held_every;
+    if (held_every > 1) {
+        printf("one held-out game in %d is scored; every one of them stays out of the fit\n",
+               held_every);
+    }
+    if (resume) {
+        snprintf(CheckpointPath, sizeof(CheckpointPath), "%s/fit.ckpt", out);
+        Status.resumable = true;
+    }
     memcpy(loader.lambda, lambda, sizeof(loader.lambda));
     loader.check = malloc(sizeof(Board) * NT_CHECK_BOARDS);
     if (!loader.check) {
@@ -2089,9 +2427,12 @@ static int fit_network(const char *out, int keep, const double *lambda, int epoc
         bytes += loader.files[f].size;
     }
     const bool once = loader.positions <= loader.block_size;
-    printf("%llu games to fit from %d files, %.2f GB in memory, their positions made %s\n",
+    printf("%llu games to fit from %d files, %.2f GB %s, their positions made %s\n",
            (unsigned long long)loader.game_count, loader.file_count, (double)bytes / 1e9,
-           once ? "once" : "afresh each epoch, in blocks of games shuffled each epoch");
+           stream ? "read from disk a block at a time" : "in memory",
+           once     ? "once"
+           : stream ? "afresh each epoch, in blocks of files shuffled each epoch"
+                    : "afresh each epoch, in blocks of games shuffled each epoch");
     if (!loader.positions || !held->count) {
         printf("not enough positions\n");
         return 1;
@@ -2207,8 +2548,8 @@ static char **expand_paths(char **paths, int count, int *expanded) {
 int nntrain_run(const char *out, int keep, const double *lambda, int epochs, int threads,
                 unsigned long long seed, double rate, bool warm, const char *const *from,
                 int from_count, const double *share, const int *join, double decay,
-                const double *scale, int smooth, double block, const char *status, char **paths,
-                int path_count) {
+                const double *scale, int smooth, double block, bool stream, int held_every,
+                bool resume, const char *status, char **paths, int path_count) {
     int count    = 0;
     char **games = expand_paths(paths, path_count, &count);
     if (!games) {
@@ -2217,7 +2558,7 @@ int nntrain_run(const char *out, int keep, const double *lambda, int epochs, int
     status_open(status, out, epochs, count);
     const int code =
         fit_network(out, keep, lambda, epochs, threads, seed, rate, warm, from, from_count, share,
-                    join, decay, scale, smooth, block, games, count);
+                    join, decay, scale, smooth, block, stream, held_every, resume, games, count);
     Status.phase = code == 0 ? "done" : "failed";
     status_write(true, code);
     return code;
