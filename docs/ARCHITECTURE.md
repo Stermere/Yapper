@@ -211,9 +211,9 @@ side's always counted as minus the other's, though only one of them blocks. Two 
 filters beat one of 128 at the same cost by +88 in self-play, and by 57 and 103 against two other
 engines: EXPERIMENTS.md E44.
 
-**The board's symmetries are in the weights.** The 1024 hidden units are 64 filters in each view,
-each seen through all eight rotations and reflections of the board, and the output weighs the
-eight alike.
+**The board's symmetries are in the weights.** A size's hidden units are its filters in each view,
+128 of them on 6x6 for 2048 units, each seen through all eight rotations and reflections of the
+board, and the output weighs the eight alike.
 Turning a position only permutes each filter's units, so the score cannot change, and selftest
 holds that exactly, for any weights. Training stores each filter once. That is an eighth of the
 weights to fit, with no augmentation, and the engine spreads them over the symmetries as it
@@ -233,7 +233,7 @@ skip adds the flat lead with komi, the reserves and komi itself, which are what 
 counted on.
 
 **A head reads the pools.** Each filter's eight units, squared, are pooled into one in each view,
-so nothing past the pooling can tell how the board is turned. Two small layers read the 128 pools,
+so nothing past the pooling can tell how the board is turned. Two small layers read the 256 pools,
 16 clipped units and then 32, the first with the lead, reserves and komi too, and the 32 weighed
 into the score are the network's whole reading of the stacks. Each size and bucket has a head of
 its own. It costs a fifth of the search's speed and played +54 in self-play, +86 at equal nodes:
@@ -279,7 +279,20 @@ git LFS, which the build turns into C so the binary carries them: its filters wi
 of its squares, and its own head. A size without a network counts flats. Only the size in play is spread into the table a search reads, tens of megabytes, built
 when a game of that size starts and freed when another size does: `nn_select()`. The weights of
 the other sizes stay in the binary, never read, so the engine holds one table at a time, 55 MB in
-all on 6x6 where the six tables at once came to 150, E119.
+all on 6x6 where the six tables at once came to 150, E119. That was at 64 filters: at 128 the
+table is 42 MB on 6x6 where it was 21.
+
+**The width is what the data can fill, a size at a time.** 64 filters ended a fit of gen 19's 7B
+positions with no gap between fitted and held out, and 128 fitted on the same games played +70.6
++/- 21.6 at 8+0.08 and +72.1 +/- 18.9 at 30+0.3, at 0.82 to 0.84 of the speed in a match; on gen
+16's 0.6B the same doubling was worth +8.8. So each size has a count of its own, a line a size in
+`src/nn.h`: 128 on 6x6 and 64 on the others, whose games would not fill more. A node pays for
+every filter, so `nn.c` compiles its kernels once for each size with that size's count a constant
+in them, and a narrow size's loops are as short and as fixed as if no size were wider: the other
+sizes run at 0.98 to 1.00 of what they did at 64 alone, where written 128 wide with zeros they
+ran at 0.81 to 0.84. A frame has room for the widest and a narrower size fills the front of it. A
+network of another width than its size's stops the build. 256 filters cost 0.575 of the speed on a
+processor without 512-bit registers: EXPERIMENTS.md E91, E204.
 
 The trainer lays the filters on an 8x8 grid, each board with its edges on the grid's edges, the
 near half of each line counted from one edge and the rest from the other, so sizes fitted together
@@ -296,10 +309,13 @@ that is being fitted to it.
 
 A network is fitted on an NVIDIA GPU, and only there: a CPU is a hundred times slower, which
 hundreds of millions of positions rule out. `src/gpu.c` finds the driver and its runtime compiler
-when the tool runs, so no build depends on CUDA. The kernels run one hidden unit a thread, with the
+when the tool runs, so no build depends on CUDA. A block of the step kernel holds 1,024 threads,
+so a thread runs one hidden unit at 64 filters and two at 128, half the width apart, with the
 output added up a warp of 32 filters at a time, so the width must be a multiple of 32, and their
 forward pass is `forward()`'s, which still scores the held-out positions on the CPU. Gradients are
 added in fixed point, which makes a fit repeatable to the byte however the card orders its adds.
+A fit is as wide as `src/nn.h` makes the sizes in its games, which must agree, since sizes fitted
+together share their filters; the kernels are compiled for that width once the games are read.
 
 The trainer keeps the games, not the positions: at four bytes a ply a billion positions' games
 fit in memory, where the positions made from them, at about 80 bytes each, would not. Each game is

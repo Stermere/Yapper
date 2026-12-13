@@ -395,7 +395,9 @@ static void check_frame(const Board *b, NNFrame *frames, const Move *made, int p
     }
     NNFrame fresh;
     nn_refresh(b, &fresh);
-    CHECK(memcmp(frame->acc, fresh.acc, sizeof(fresh.acc)) == 0, "carried accumulator: %s", tps);
+    /* Only as much as the size's width fills: the rest of a frame is never set. */
+    const size_t filled = (size_t)NN_HIDDEN(nn_filters(b->size)) * sizeof(i16);
+    CHECK(memcmp(frame->acc, fresh.acc, filled) == 0, "carried accumulator: %s", tps);
     CHECK(memcmp(frame->feature, fresh.feature, sizeof(fresh.feature)) == 0, "carried tokens: %s",
           tps);
     const u64 threats = board_road_placements(b, !board_stm(b));
@@ -403,23 +405,25 @@ static void check_frame(const Board *b, NNFrame *frames, const Move *made, int p
     frame->computed = rng() % 3 != 0;
 }
 
-/* Random weights on every size, whatever is compiled in, so the network is held to its gates
- * before one has been trained. Symmetry holds for any weights, by construction. */
+/* Random weights on every size, at that size's width, whatever is compiled in, so the network is
+ * held to its gates before one has been trained. Symmetry holds for any weights, by construction.
+ */
 static void network_games(int size, int games, int halfkomi) {
-    static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS];
-    static i16 bias[NN_FILTERS];
+    static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS_MAX];
+    static i16 bias[NN_FILTERS_MAX];
     static i32 skip[NN_BUCKETS * 4];
-    static i16 l2[NN_BUCKETS * NN_L2 * NN_POOLS], l2_skip[NN_BUCKETS * NN_L2 * 3];
+    static i16 l2[NN_BUCKETS * NN_L2 * NN_POOLS_MAX], l2_skip[NN_BUCKETS * NN_L2 * 3];
     static i16 l3[NN_BUCKETS * NN_L3 * NN_L2], l4[NN_BUCKETS * NN_L3];
     static i32 l2_bias[NN_BUCKETS * NN_L2], l3_bias[NN_BUCKETS * NN_L3];
-    for (int i = 0; i < size * size * NN_INPUTS * NN_FILTERS; i++) {
+    const int width = nn_filters(size);
+    for (int i = 0; i < size * size * NN_INPUTS * width; i++) {
         filters[i] = (i16)(rng() % 129) - 64;
     }
-    for (int i = 0; i < NN_FILTERS; i++) {
+    for (int i = 0; i < width; i++) {
         bias[i] = (i16)(rng() % 201) - 100;
     }
     /* The head's units sit inside their clips often enough to be tested on both sides of them. */
-    for (int i = 0; i < NN_BUCKETS * NN_L2 * NN_POOLS; i++) {
+    for (int i = 0; i < NN_BUCKETS * NN_L2 * NN_POOLS(width); i++) {
         l2[i] = (i16)(rng() % 65) - 32;
     }
     for (int i = 0; i < NN_BUCKETS * NN_L2 * 3; i++) {

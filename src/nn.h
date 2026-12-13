@@ -1,6 +1,7 @@
 /* nn.h - the network: a position's stacks summed into hidden units, and those units scored.
  * docs/ARCHITECTURE.md says why it has this shape. Every size has a network of its own in this
- * shape, compiled in from src/net<size>.h, and only the size in play is spread into a table. */
+ * shape, as wide as its games can fill, compiled in from nets/net<size>.bin, and only the size in
+ * play is spread into a table. */
 #ifndef NN_H
 #define NN_H
 
@@ -12,11 +13,40 @@
  * can weigh what both sides have, where one view whose rows the other side subtracts could only
  * weigh the difference: E43. White's view and black's are the same weights, so swapping the
  * colours and the side to move swaps the views and cannot change the score either. */
-#define NN_FILTERS      64
 #define NN_ORIENTATIONS 8
 #define NN_SIDES        2
-#define NN_VIEW         (NN_FILTERS * NN_ORIENTATIONS)
-#define NN_HIDDEN       (NN_SIDES * NN_VIEW)
+
+/* Each size's filters: as many as its games can fill and no more, since a node pays for every one
+ * (E204). nn.c compiles its kernels once for each size with that size's count a constant in them,
+ * so a narrow size runs as it would if no other were wider. Sizes fitted together share their
+ * filters, so they must share a count. */
+#define NN_FILTERS_3 64
+#define NN_FILTERS_4 64
+#define NN_FILTERS_5 64
+#define NN_FILTERS_6 128
+#define NN_FILTERS_7 64
+#define NN_FILTERS_8 64
+
+/* The widest, which sizes whatever every size shares: a frame, and a head's first layer. */
+#define NN_WIDER(a, b) ((a) > (b) ? (a) : (b))
+#define NN_FILTERS_MAX                                                                             \
+    NN_WIDER(NN_WIDER(NN_WIDER(NN_FILTERS_3, NN_FILTERS_4), NN_WIDER(NN_FILTERS_5, NN_FILTERS_6)), \
+             NN_WIDER(NN_FILTERS_7, NN_FILTERS_8))
+
+/* One view's units at a width, both views', and the pools a head reads: [view][filter]. */
+#define NN_VIEW(filters)   (NN_ORIENTATIONS * (filters))
+#define NN_HIDDEN(filters) (NN_SIDES * NN_VIEW(filters))
+#define NN_POOLS(filters)  (NN_SIDES * (filters))
+#define NN_HIDDEN_MAX      NN_HIDDEN(NN_FILTERS_MAX)
+#define NN_POOLS_MAX       NN_POOLS(NN_FILTERS_MAX)
+
+static inline int nn_filters(int size) {
+    static const int filters[MAX_SIZE + 1] = {
+        [3] = NN_FILTERS_3, [4] = NN_FILTERS_4, [5] = NN_FILTERS_5,
+        [6] = NN_FILTERS_6, [7] = NN_FILTERS_7, [8] = NN_FILTERS_8,
+    };
+    return filters[size];
+}
 
 /* An occupied square is one token: its top stone's type and the colours of its top six stones,
  * which are the low bits of the stack's word. The colours are folded so the top stone is its
@@ -38,9 +68,8 @@
  * skip inputs, through NN_L2 and then NN_L3 clipped units. It is the only reading of the stacks:
  * a straight sum of the pools beside it carried the board while a third of the head died, E143.
  * Pooling first keeps the head blind to how the board is turned. */
-#define NN_POOLS (NN_SIDES * NN_FILTERS)
-#define NN_L2    16
-#define NN_L3    32
+#define NN_L2 16
+#define NN_L3 32
 
 /* The head's fixed point. A filter's squares pooled over the orientations are cut by
  * NN_POOL_SHIFT to fit 16 bits, after which a pooled 1 is NN_QU and stands for QA * QA / 2^16 of
@@ -63,9 +92,9 @@
 #define NN_RESERVE_UNIT 16
 #define NN_KOMI_UNIT    4
 
-/* Weights as a trainer writes them for one size: each filter once, before the symmetries are
- * applied, with a cell for each square of that size, and its bias, skip and head. A pool
- * is [view][filter], the side to move's view first. */
+/* Weights as a trainer writes them for one size: each of that size's filters once, before the
+ * symmetries are applied, with a cell for each square of that size, and its bias, skip and head. A
+ * pool is [view][filter], the side to move's view first. */
 typedef struct NNWeights {
     const i16 *filters; /* [cell][input][filter], a cell a square, rank by rank */
     const i16 *bias;    /* [filter], the same in both views */
@@ -79,9 +108,10 @@ typedef struct NNWeights {
 } NNWeights;
 
 /* The accumulator of one node, white's view and then black's, each begun at the bias, and the
- * tokens it was summed from. */
+ * tokens it was summed from. A size narrower than the widest fills the front of it and leaves the
+ * rest unset. */
 typedef struct NNFrame {
-    _Alignas(64) i16 acc[NN_HIDDEN];
+    _Alignas(64) i16 acc[NN_HIDDEN_MAX];
     i16 feature[SQUARE_COUNT]; /* 0 for empty, else token + 1, negated for a black top */
     bool computed;
 } NNFrame;

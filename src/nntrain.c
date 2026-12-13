@@ -71,6 +71,18 @@
  */
 #define NT_POOL ((float)((double)NN_QA * NN_QA / 65536.0))
 
+/* The filters of the fit, which is the count nn.h gives the sizes in its games: sizes fitted
+ * together share the grid's filters, so fit_network() stops a list whose sizes differ. Set there,
+ * once, before a weight is laid out or the kernels are compiled. */
+static int Filters;
+#define NT_POOLS NN_POOLS(Filters)
+
+/* The head's first layer past 256 pools: a unit there sums so many that its first weights are
+ * drawn narrower, to start inside its clip, and step by their share, so that a step moves the
+ * unit as far as it moves master's. Both are 1 at master's shape. */
+#define NT_L2_SPREAD (NT_POOLS > 256 ? sqrt(256.0 / NT_POOLS) : 1.0)
+#define NT_L2_PACE   (NT_POOLS > 256 ? 256.0 / NT_POOLS : 1.0)
+
 /* Held-out positions kept whole, to score through the engine against the fit. */
 #define NT_CHECK_PER_SIZE 4096
 #define NT_CHECK_BOARDS   (NT_CHECK_PER_SIZE * (MAX_SIZE - MIN_SIZE + 1))
@@ -437,14 +449,14 @@ static inline float target_of(const NTSample *s, const double *lambda) {
 static inline u64 row_at(const NTModel *model, int size, int g, int code, int whose) {
     const int square = code / NN_TOKENS, token = code % NN_TOKENS;
     return ((u64)model->image[size][g][square] * NN_INPUTS + (u64)whose * NN_TOKENS + token) *
-           NN_FILTERS;
+           Filters;
 }
 
 /* Whether a stack is the other side's, from the side to move's view; the other view reverses it. */
 static inline int theirs_of(const NTSample *s, u16 feature) { return (feature >> 15) != s->stm; }
 
 static inline u64 bias_of(const NTModel *model, int size) {
-    return model->bias_at + (u64)size * NN_FILTERS;
+    return model->bias_at + (u64)size * Filters;
 }
 
 /* A size and bucket's set of skip and head weights. */
@@ -455,7 +467,7 @@ static inline u64 skip_of(const NTModel *model, int size, int bucket) {
 }
 
 static inline u64 l2_of(const NTModel *model, int size, int bucket) {
-    return model->l2_at + set_of(size, bucket) * NN_L2 * NN_POOLS;
+    return model->l2_at + set_of(size, bucket) * NN_L2 * NT_POOLS;
 }
 
 static inline u64 l2_skip_of(const NTModel *model, int size, int bucket) {
@@ -483,8 +495,8 @@ static inline float clipped(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f 
 /* What a pass works through: every unit before its clip, the pools, and the head's units before
  * theirs. */
 typedef struct NTActs {
-    float z[NN_SIDES][NN_ORIENTATIONS][NN_FILTERS];
-    float pooled[NN_POOLS];
+    float z[NN_SIDES][NN_ORIENTATIONS][NN_FILTERS_MAX];
+    float pooled[NN_POOLS_MAX];
     float y[NN_L2];
     float h[NN_L3];
 } NTActs;
@@ -497,15 +509,19 @@ static inline void skip_inputs(const NTSample *s, float in[3]) {
 
 /* The model's output for one position, in units of NN_SCALE. View 0 is the side to move's. */
 static float forward(const NTModel *model, const NTSample *s, const u16 *features, NTActs *t) {
-    float acc[NN_SIDES][NN_ORIENTATIONS][NN_FILTERS];
-    memset(acc, 0, sizeof(acc));
+    float acc[NN_SIDES][NN_ORIENTATIONS][NN_FILTERS_MAX];
+    for (int view = 0; view < NN_SIDES; view++) {
+        for (int g = 0; g < NN_ORIENTATIONS; g++) {
+            memset(acc[view][g], 0, (size_t)Filters * sizeof(float));
+        }
+    }
     for (int i = 0; i < s->count; i++) {
         const int code   = features[i] & 0x7FFF;
         const int theirs = theirs_of(s, features[i]);
         for (int view = 0; view < NN_SIDES; view++) {
             for (int g = 0; g < NN_ORIENTATIONS; g++) {
                 const float *row = model->q + row_at(model, s->size, g, code, theirs ^ view);
-                for (int f = 0; f < NN_FILTERS; f++) {
+                for (int f = 0; f < Filters; f++) {
                     acc[view][g][f] += row[f];
                 }
             }
@@ -519,29 +535,29 @@ static float forward(const NTModel *model, const NTSample *s, const u16 *feature
     const float *l3     = model->q + l3_of(model, s->size, s->bucket);
     const float *l3bias = model->q + l3_bias_of(model, s->size, s->bucket);
     const float *l4     = model->q + l4_of(model, s->size, s->bucket);
-    float sums[NN_POOLS];
+    float sums[NN_POOLS_MAX];
     memset(sums, 0, sizeof(sums));
     for (int view = 0; view < NN_SIDES; view++) {
         for (int g = 0; g < NN_ORIENTATIONS; g++) {
-            for (int f = 0; f < NN_FILTERS; f++) {
+            for (int f = 0; f < Filters; f++) {
                 const float pre  = acc[view][g][f] + bias[f];
                 const float x    = clipped(pre);
                 t->z[view][g][f] = pre;
-                sums[view * NN_FILTERS + f] += x * x;
+                sums[view * Filters + f] += x * x;
             }
         }
     }
     float in[3];
     skip_inputs(s, in);
     float out = skip[0] * in[0] + skip[1] * in[1] + skip[2] * in[2] + skip[3];
-    for (int k = 0; k < NN_POOLS; k++) {
+    for (int k = 0; k < NT_POOLS; k++) {
         t->pooled[k] = sums[k] * NT_POOL;
     }
     for (int j = 0; j < NN_L2; j++) {
         float y = l2bias[j] + l2skip[j * 3] * in[0] + l2skip[j * 3 + 1] * in[1] +
                   l2skip[j * 3 + 2] * in[2];
-        for (int k = 0; k < NN_POOLS; k++) {
-            y += l2[j * NN_POOLS + k] * t->pooled[k];
+        for (int k = 0; k < NT_POOLS; k++) {
+            y += l2[j * NT_POOLS + k] * t->pooled[k];
         }
         t->y[j] = y;
     }
@@ -1295,10 +1311,10 @@ static float model_random(float width) {
 }
 
 static bool model_init(NTModel *model, u64 seed) {
-    model->bias_at    = (u64)NT_GRID * NT_GRID * NN_INPUTS * NN_FILTERS;
-    model->skip_at    = model->bias_at + NT_SLOTS * NN_FILTERS;
+    model->bias_at    = (u64)NT_GRID * NT_GRID * NN_INPUTS * Filters;
+    model->skip_at    = model->bias_at + NT_SLOTS * Filters;
     model->l2_at      = model->skip_at + NT_SLOTS * NN_BUCKETS * 4;
-    model->l2_skip_at = model->l2_at + NT_SLOTS * NN_BUCKETS * NN_L2 * NN_POOLS;
+    model->l2_skip_at = model->l2_at + NT_SLOTS * NN_BUCKETS * NN_L2 * NT_POOLS;
     model->l2_bias_at = model->l2_skip_at + NT_SLOTS * NN_BUCKETS * NN_L2 * 3;
     model->l3_at      = model->l2_bias_at + NT_SLOTS * NN_BUCKETS * NN_L2;
     model->l3_bias_at = model->l3_at + NT_SLOTS * NN_BUCKETS * NN_L3 * NN_L2;
@@ -1322,13 +1338,13 @@ static bool model_init(NTModel *model, u64 seed) {
     for (u64 i = 0; i < model->bias_at; i++) {
         model->p[i] = model_random(0.1f);
     }
-    for (int i = 0; i < NT_SLOTS * NN_FILTERS; i++) {
+    for (int i = 0; i < NT_SLOTS * Filters; i++) {
         model->p[model->bias_at + i] = 0.5f;
     }
     /* Each unit of the head starts inside its clip, so that it learns from the first step, and
      * adds little to the output until it has. */
     for (u64 i = model->l2_at; i < model->l2_bias_at; i++) {
-        model->p[i] = model_random(0.03f);
+        model->p[i] = model_random((float)(0.03 * NT_L2_SPREAD));
     }
     for (u64 i = model->l2_bias_at; i < model->l3_at; i++) {
         model->p[i] = 0.5f;
@@ -1352,7 +1368,7 @@ static bool model_init(NTModel *model, u64 seed) {
  * its head into its slot. Snapping gives back the same integers. `taken` marks the grid cells an
  * earlier size gave, which must agree, since sizes fitted together share them. */
 static bool model_take(NTModel *model, int size, const NNWeights *w, bool *taken) {
-    const u64 row = (u64)NN_INPUTS * NN_FILTERS;
+    const u64 row = (u64)NN_INPUTS * Filters;
     for (int cell = 0; cell < size * size; cell++) {
         const int at = nt_grid_cell(size, cell);
         for (u64 k = 0; k < row; k++) {
@@ -1374,9 +1390,9 @@ static bool model_take(NTModel *model, int size, const NNWeights *w, bool *taken
         const void *values;
         bool wide;
     } parts[] = {
-        {model->bias_at, NN_FILTERS, w->bias, false},
+        {model->bias_at, Filters, w->bias, false},
         {model->skip_at, NN_BUCKETS * 4, w->skip, true},
-        {model->l2_at, NN_BUCKETS * NN_L2 * NN_POOLS, w->l2, false},
+        {model->l2_at, NN_BUCKETS * NN_L2 * NT_POOLS, w->l2, false},
         {model->l2_skip_at, NN_BUCKETS * NN_L2 * 3, w->l2_skip, false},
         {model->l2_bias_at, NN_BUCKETS * NN_L2, w->l2_bias, true},
         {model->l3_at, NN_BUCKETS * NN_L3 * NN_L2, w->l3, false},
@@ -1421,10 +1437,10 @@ static int net_arrays(const NNWeights *w, int size, NetArray *arrays) {
         u64 count;
         const void *values;
     } parts[] = {
-        {"Filters", 2, (u64)size * size * NN_INPUTS * NN_FILTERS, w ? w->filters : NULL},
-        {"Bias", 2, NN_FILTERS, w ? w->bias : NULL},
+        {"Filters", 2, (u64)size * size * NN_INPUTS * Filters, w ? w->filters : NULL},
+        {"Bias", 2, Filters, w ? w->bias : NULL},
         {"Skip", 4, NN_BUCKETS * 4, w ? w->skip : NULL},
-        {"L2", 2, NN_BUCKETS * NN_L2 * NN_POOLS, w ? w->l2 : NULL},
+        {"L2", 2, NN_BUCKETS * NN_L2 * NT_POOLS, w ? w->l2 : NULL},
         {"L2Skip", 2, NN_BUCKETS * NN_L2 * 3, w ? w->l2_skip : NULL},
         {"L2Bias", 4, NN_BUCKETS * NN_L2, w ? w->l2_bias : NULL},
         {"L3", 2, NN_BUCKETS * NN_L3 * NN_L2, w ? w->l3 : NULL},
@@ -1483,9 +1499,9 @@ static bool model_warm_file(NTModel *model, const char *path, bool *taken) {
 
 typedef struct NTQuantised {
     i16 *filters;
-    i16 bias[NT_SLOTS * NN_FILTERS];
+    i16 bias[NT_SLOTS * NN_FILTERS_MAX];
     i32 skip[NT_SLOTS * NN_BUCKETS * 4];
-    i16 l2[NT_SLOTS * NN_BUCKETS * NN_L2 * NN_POOLS];
+    i16 l2[NT_SLOTS * NN_BUCKETS * NN_L2 * NN_POOLS_MAX];
     i16 l2_skip[NT_SLOTS * NN_BUCKETS * NN_L2 * 3];
     i32 l2_bias[NT_SLOTS * NN_BUCKETS * NN_L2];
     i16 l3[NT_SLOTS * NN_BUCKETS * NN_L3 * NN_L2];
@@ -1498,7 +1514,7 @@ static void quantise_model(const NTModel *model, NTQuantised *q) {
     for (u64 i = 0; i < model->bias_at; i++) {
         q->filters[i] = (i16)grid(model, i, model->p[i]);
     }
-    for (int i = 0; i < NT_SLOTS * NN_FILTERS; i++) {
+    for (int i = 0; i < NT_SLOTS * Filters; i++) {
         q->bias[i] = (i16)grid(model, model->bias_at + i, model->p[model->bias_at + i]);
     }
     for (int i = 0; i < NT_SLOTS * NN_BUCKETS * 4; i++) {
@@ -1526,7 +1542,7 @@ static void quantise_model(const NTModel *model, NTQuantised *q) {
 
 /* A size's cells of the grid, as the engine keeps them. */
 static void local_filters(const NTQuantised *q, int size, i16 *out) {
-    const u64 row = (u64)NN_INPUTS * NN_FILTERS;
+    const u64 row = (u64)NN_INPUTS * Filters;
     for (int cell = 0; cell < size * size; cell++) {
         memcpy(out + (u64)cell * row, q->filters + (u64)nt_grid_cell(size, cell) * row,
                row * sizeof(i16));
@@ -1536,9 +1552,9 @@ static void local_filters(const NTQuantised *q, int size, i16 *out) {
 /* What the engine is given for one size, with `filters` from local_filters(). */
 static NNWeights weights_for(const NTQuantised *q, int size, const i16 *filters) {
     return (NNWeights){filters,
-                       q->bias + size * NN_FILTERS,
+                       q->bias + size * Filters,
                        q->skip + size * NN_BUCKETS * 4,
-                       q->l2 + size * NN_BUCKETS * NN_L2 * NN_POOLS,
+                       q->l2 + size * NN_BUCKETS * NN_L2 * NT_POOLS,
                        q->l2_skip + size * NN_BUCKETS * NN_L2 * 3,
                        q->l2_bias + size * NN_BUCKETS * NN_L2,
                        q->l3 + size * NN_BUCKETS * NN_L3 * NN_L2,
@@ -1550,7 +1566,7 @@ static NNWeights weights_for(const NTQuantised *q, int size, const i16 *filters)
  * games did not have keeps whatever network it has, since it has only the weights it started
  * with. */
 static bool write_networks(const char *dir, const NTQuantised *q, int sizes) {
-    static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS];
+    static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS_MAX];
     for (int size = MIN_SIZE; size <= MAX_SIZE; size++) {
         if (!(sizes >> size & 1)) {
             continue;
@@ -1571,7 +1587,7 @@ static bool write_networks(const char *dir, const NTQuantised *q, int sizes) {
 /* The fixed point the engine runs, through evaluate() itself, against the fit it came from. */
 static bool check_engine(const NTModel *model, const NTLoader *loader, const NTQuantised *q,
                          int sizes) {
-    static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS];
+    static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS_MAX];
     for (int size = MIN_SIZE; size <= MAX_SIZE; size++) {
         if (!(sizes >> size & 1)) {
             continue;
@@ -1784,6 +1800,7 @@ static const char KernelBody[] =
     "#define F NN_FILTERS\n"
     "#define G NN_ORIENTATIONS\n"
     "#define V NN_SIDES\n"
+    "#define FT (F / UNITS)\n"
     "#define FIXED 281474976710656.0\n"
     "#define FIXED32 268435456.0f\n"
     "struct Packed {\n"
@@ -1808,7 +1825,10 @@ static const char KernelBody[] =
     "    return x;\n"
     "}\n"
     "__device__ static float clipped(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }\n"
-    "extern \"C\" __global__ void __launch_bounds__(V * G * F)\n"
+    "/* A block holds at most 1024 threads, so past 64 filters a thread has UNITS hidden units\n"
+    " * of one view and orientation, filters FT apart: a warp's 32 threads are then still 32\n"
+    " * neighbouring filters for each of them, and the sums run as they do a unit a thread. */\n"
+    "extern \"C\" __global__ void __launch_bounds__(THREADS)\n"
     "train_step(const Packed *packed, const unsigned short *stacks,\n"
     "        const float *q, const int *image, int *grad_filters, unsigned long long *grad,\n"
     "        unsigned long long *loss, int squares, int bias_at, int skip_at,\n"
@@ -1823,16 +1843,18 @@ static const char KernelBody[] =
     "    __shared__ float y[L2], y_slope[L2], h[L3], h_slope[L3];\n"
     "    __shared__ float shared_slope;\n"
     "    const Packed s = packed[blockIdx.x];\n"
-    "    const int view = threadIdx.x / (G * F), g = threadIdx.x / F % G, f = threadIdx.x % F;\n"
-    "    const int k = view * F + f;\n"
+    "    const int view = threadIdx.x / (G * FT), g = threadIdx.x / FT % G, f0 = threadIdx.x % "
+    "FT;\n"
     "    if (threadIdx.x < s.count) {\n"
     "        feature[threadIdx.x] = stacks[(size_t)blockIdx.x * squares + threadIdx.x];\n"
     "    }\n"
     "    __syncthreads();\n"
-    "    float acc = 0.0f;\n"
+    "    float acc[UNITS];\n"
+    "    for (int u = 0; u < UNITS; u++) acc[u] = 0.0f;\n"
     "    for (int i = 0; i < s.count; i++) {\n"
     "        const int whose = ((feature[i] >> 15) != s.stm) ^ view;\n"
-    "        acc += q[row_of(image, s.size, g, feature[i], whose) * F + f];\n"
+    "        const int row = row_of(image, s.size, g, feature[i], whose) * F + f0;\n"
+    "        for (int u = 0; u < UNITS; u++) acc[u] += q[row + u * FT];\n"
     "    }\n"
     "    const int set = s.size * NN_BUCKETS + s.bucket;\n"
     "    const int bias = bias_at + s.size * F;\n"
@@ -1845,20 +1867,31 @@ static const char KernelBody[] =
     "    const int l4 = l4_at + set * L3;\n"
     "    const float in0 = (float)s.lead / LEAD_UNIT, in1 = (float)s.reserve / RESERVE_UNIT;\n"
     "    const float in2 = (float)s.komi / KOMI_UNIT;\n"
-    "    const float pre = acc + q[bias + f];\n"
-    "    const float x = clipped(pre);\n"
-    "    squared[view][g][f] = x * x;\n"
-    "    __syncthreads();\n"
-    "    if (g == 0) {\n"
-    "        float sum = 0.0f;\n"
-    "        for (int e = 0; e < G; e++) sum += squared[view][e][f];\n"
-    "        pooled[k] = sum * POOL;\n"
+    "    float pre[UNITS];\n"
+    "    for (int u = 0; u < UNITS; u++) {\n"
+    "        const int f = f0 + u * FT;\n"
+    "        pre[u] = acc[u] + q[bias + f];\n"
+    "        const float x = clipped(pre[u]);\n"
+    "        squared[view][g][f] = x * x;\n"
     "    }\n"
     "    __syncthreads();\n"
-    "    const float u = pooled[k];\n"
+    "    if (g == 0) {\n"
+    "        for (int u = 0; u < UNITS; u++) {\n"
+    "            const int f = f0 + u * FT;\n"
+    "            float sum = 0.0f;\n"
+    "            for (int e = 0; e < G; e++) sum += squared[view][e][f];\n"
+    "            pooled[view * F + f] = sum * POOL;\n"
+    "        }\n"
+    "    }\n"
+    "    __syncthreads();\n"
+    "    float pool_of[UNITS];\n"
+    "    for (int u = 0; u < UNITS; u++) pool_of[u] = pooled[view * F + f0 + u * FT];\n"
     "    for (int j = g; j < L2; j += G) {\n"
-    "        const float part = warp_sum(q[l2 + j * POOLS + k] * u);\n"
-    "        if (f % 32 == 0) warp_l2[j][k / 32] = part;\n"
+    "        for (int u = 0; u < UNITS; u++) {\n"
+    "            const int k = view * F + f0 + u * FT;\n"
+    "            const float part = warp_sum(q[l2 + j * POOLS + k] * pool_of[u]);\n"
+    "            if (f0 % 32 == 0) warp_l2[j][k / 32] = part;\n"
+    "        }\n"
     "    }\n"
     "    __syncthreads();\n"
     "    if (threadIdx.x < L2) {\n"
@@ -1923,28 +1956,46 @@ static const char KernelBody[] =
     "    }\n"
     "    __syncthreads();\n"
     "    for (int j = g; j < L2; j += G) {\n"
-    "        if (y_slope[j] != 0.0f) atomicAdd(grad + l2 + j * POOLS + k, fixed_of(y_slope[j] * "
-    "u));\n"
+    "        if (y_slope[j] == 0.0f) continue;\n"
+    "        for (int u = 0; u < UNITS; u++) {\n"
+    "            atomicAdd(grad + l2 + j * POOLS + view * F + f0 + u * FT,\n"
+    "                      fixed_of(y_slope[j] * pool_of[u]));\n"
+    "        }\n"
     "    }\n"
     "    if (g == 0) {\n"
-    "        float d = 0.0f;\n"
-    "        for (int j = 0; j < L2; j++) d += y_slope[j] * q[l2 + j * POOLS + k];\n"
-    "        pooled_slope[k] = d * POOL;\n"
+    "        for (int u = 0; u < UNITS; u++) {\n"
+    "            const int k = view * F + f0 + u * FT;\n"
+    "            float d = 0.0f;\n"
+    "            for (int j = 0; j < L2; j++) d += y_slope[j] * q[l2 + j * POOLS + k];\n"
+    "            pooled_slope[k] = d * POOL;\n"
+    "        }\n"
     "    }\n"
     "    __syncthreads();\n"
-    "    const float d = pre > 0.0f && pre < 1.0f ? pooled_slope[k] * 2.0f * pre : 0.0f;\n"
-    "    delta[view][g][f] = d;\n"
+    "    float d[UNITS];\n"
+    "    bool any = false;\n"
+    "    for (int u = 0; u < UNITS; u++) {\n"
+    "        const int f = f0 + u * FT;\n"
+    "        d[u] = pre[u] > 0.0f && pre[u] < 1.0f ? pooled_slope[view * F + f] * 2.0f * pre[u] : "
+    "0.0f;\n"
+    "        delta[view][g][f] = d[u];\n"
+    "        any = any || d[u] != 0.0f;\n"
+    "    }\n"
     "    __syncthreads();\n"
     "    if (g == 0) {\n"
-    "        float delta_sum = 0.0f;\n"
-    "        for (int e = 0; e < G; e++) delta_sum += delta[view][e][f];\n"
-    "        atomicAdd(grad + bias + f, fixed_of(delta_sum));\n"
+    "        for (int u = 0; u < UNITS; u++) {\n"
+    "            const int f = f0 + u * FT;\n"
+    "            float delta_sum = 0.0f;\n"
+    "            for (int e = 0; e < G; e++) delta_sum += delta[view][e][f];\n"
+    "            atomicAdd(grad + bias + f, fixed_of(delta_sum));\n"
+    "        }\n"
     "    }\n"
-    "    if (d != 0.0f) {\n"
+    "    if (any) {\n"
     "        for (int i = 0; i < s.count; i++) {\n"
     "            const int whose = ((feature[i] >> 15) != s.stm) ^ view;\n"
-    "            atomicAdd(grad_filters + row_of(image, s.size, g, feature[i], whose) * F + f,\n"
-    "                      fixed32_of(d));\n"
+    "            const int row = row_of(image, s.size, g, feature[i], whose) * F + f0;\n"
+    "            for (int u = 0; u < UNITS; u++) {\n"
+    "                if (d[u] != 0.0f) atomicAdd(grad_filters + row + u * FT, fixed32_of(d[u]));\n"
+    "            }\n"
     "        }\n"
     "    }\n"
     "}\n"
@@ -1964,7 +2015,11 @@ static const char KernelBody[] =
     "    }\n"
     "    m[i] = (float)(BETA1 * m[i] + (1.0 - BETA1) * g);\n"
     "    v[i] = (float)(BETA2 * v[i] + (1.0 - BETA2) * g * g);\n"
-    "    float w = p[i] - (float)(rate * (m[i] / kept) / (sqrt(v[i] / seen) + 1e-8));\n"
+    "    /* Adam moves every weight alike, so a unit that sums four times the pools moves\n"
+    "     * four times as far in a step: the head's first layer steps by its share past 256\n"
+    "     * pools. */\n"
+    "    const double step = i >= l2_at && i < l2_at + L2_WEIGHTS ? rate * L2_PACE : rate;\n"
+    "    float w = p[i] - (float)(step * (m[i] / kept) / (sqrt(v[i] / seen) + 1e-8));\n"
     "    if (decay > 0.0 && i < bias_at) w -= (float)(rate * decay * p[i]);\n"
     "    const float limit = i < bias_at ? FILTER_LIMIT : i < skip_at ? BIAS_LIMIT\n"
     "                      : i < l2_at ? 1e9f\n"
@@ -1982,6 +2037,23 @@ static const char KernelBody[] =
     "    if (average > 0.0) a[i] += (float)((p[i] - a[i]) * average);\n"
     "}\n";
 
+/* A block holds at most 1024 threads, so a wider layer gives each thread more units, as few as
+ * keep a warp's 32 filters neighbours (E91). */
+#define NT_FITS(f, u) ((f) % (32 * (u)) == 0 && NN_HIDDEN(f) / (u) <= 1024)
+#define NT_UNITS(f)   (NT_FITS(f, 1) ? 1 : NT_FITS(f, 2) ? 2 : NT_FITS(f, 3) ? 3 : 4)
+#define NT_THREADS(f) (NN_HIDDEN(f) / NT_UNITS(f))
+#define NT_WIDTH(N)                                                              \
+    _Static_assert(NN_FILTERS_##N % 32 == 0,                                     \
+                   "the kernels add the output up a warp of filters at a time"); \
+    _Static_assert(NT_FITS(NN_FILTERS_##N, NT_UNITS(NN_FILTERS_##N)),            \
+                   "a block of the step kernel holds all its units");
+NT_WIDTH(3)
+NT_WIDTH(4)
+NT_WIDTH(5)
+NT_WIDTH(6)
+NT_WIDTH(7)
+NT_WIDTH(8)
+
 /* The kernels with this build's constants, so the two sides cannot disagree on one. */
 static const char *kernel_source(void) {
     static char source[sizeof(KernelBody) + 2048];
@@ -1992,7 +2064,8 @@ static const char *kernel_source(void) {
     }
     snprintf(source, sizeof(source),
              "#define NN_TOKENS %d\n#define NN_INPUTS %d\n#define NN_SIDES %d\n"
-             "#define NN_FILTERS %d\n#define NN_ORIENTATIONS %d\n"
+             "#define NN_FILTERS %d\n#define NN_ORIENTATIONS %d\n#define UNITS %d\n"
+             "#define THREADS %d\n#define L2_WEIGHTS %d\n#define L2_PACE %.17g\n"
              "#define IMAGE_STRIDE %d\n#define MAX_SQUARES %d\n#define NN_BUCKETS %d\n"
              "#define QA %.17g\n#define SCALE %.17g\n"
              "#define LEAD_UNIT ((float)%.9g)\n#define RESERVE_UNIT ((float)%.9g)\n"
@@ -2003,12 +2076,13 @@ static const char *kernel_source(void) {
              "#define L2_LIMIT ((float)%.9g)\n#define L3_LIMIT ((float)%.9g)\n"
              "#define L4_LIMIT ((float)%.9g)\n#define HEAD_BIAS_LIMIT ((float)%.9g)\n"
              "__constant__ float LOSS_RATIO[%d] = {%s};\n%s",
-             NN_TOKENS, NN_INPUTS, NN_SIDES, NN_FILTERS, NN_ORIENTATIONS, MAX_SIZE * MAX_SIZE,
-             SQUARE_COUNT, NN_BUCKETS, (double)NN_QA, (double)NN_SCALE, (double)NT_LEAD_UNIT,
-             (double)NT_RESERVE_UNIT, (double)NT_KOMI_UNIT, NT_BETA1, NT_BETA2,
-             (double)NT_FILTER_LIMIT, (double)NT_BIAS_LIMIT, NN_POOLS, NN_L2, NN_L3, (double)NN_QU,
-             (double)NN_Q2, (double)NN_Q3, (double)NN_Q4, (double)NN_QY, (double)NT_POOL,
-             (double)NT_L2_LIMIT, (double)NT_L3_LIMIT, (double)NT_L4_LIMIT,
+             NN_TOKENS, NN_INPUTS, NN_SIDES, Filters, NN_ORIENTATIONS, NT_UNITS(Filters),
+             NT_THREADS(Filters), NT_SLOTS * NN_BUCKETS * NN_L2 * NT_POOLS, NT_L2_PACE,
+             MAX_SIZE * MAX_SIZE, SQUARE_COUNT, NN_BUCKETS, (double)NN_QA, (double)NN_SCALE,
+             (double)NT_LEAD_UNIT, (double)NT_RESERVE_UNIT, (double)NT_KOMI_UNIT, NT_BETA1,
+             NT_BETA2, (double)NT_FILTER_LIMIT, (double)NT_BIAS_LIMIT, NT_POOLS, NN_L2, NN_L3,
+             (double)NN_QU, (double)NN_Q2, (double)NN_Q3, (double)NN_Q4, (double)NN_QY,
+             (double)NT_POOL, (double)NT_L2_LIMIT, (double)NT_L3_LIMIT, (double)NT_L4_LIMIT,
              (double)NT_HEAD_BIAS_LIMIT, NT_SLOTS, ratios, KernelBody);
     return source;
 }
@@ -2021,7 +2095,6 @@ typedef struct NTPacked {
 } NTPacked;
 
 _Static_assert(sizeof(NTPacked) == 12, "the kernels read this layout");
-_Static_assert(NN_FILTERS % 32 == 0, "the kernels add the output up a warp of filters at a time");
 
 typedef struct NTPackJob {
     const NTSet *set;
@@ -2277,7 +2350,7 @@ static bool train_gpu(NTModel *model, NTLoader *loader, const double *lambda, in
                         &p,     &m,       &v,       &q,     &a,          &grad_filters, &grad,
                         &count, &bias_at, &skip_at, &l2_at, &l2_bias_at, &l3_at,        &l3_bias_at,
                         &l4_at, &rate,    &kept,    &seen,  &decay,      &average};
-                    if (!gpu_launch(step_kernel, n, NN_HIDDEN, step_arguments) ||
+                    if (!gpu_launch(step_kernel, n, NT_THREADS(Filters), step_arguments) ||
                         !gpu_launch(adam_kernel, (unsigned)(count + 255) / 256, 256,
                                     adam_arguments)) {
                         return false;
@@ -2378,9 +2451,10 @@ static int fit_network(const char *out, int keep, const double *lambda, int epoc
                    (double)LossScale[n], NN_SCALE);
         }
     }
-    /* The card first, so a machine without one says so before reading gigabytes. */
+    /* The card first, so a machine without one says so before reading gigabytes. Its kernels wait
+     * for the games, which say how wide they are. */
     char why[4096] = "";
-    if (!gpu_open(kernel_source(), why, sizeof(why))) {
+    if (!gpu_open(why, sizeof(why))) {
         printf("nntrain fits on an NVIDIA GPU, and found none: %s\n", why);
         return 1;
     }
@@ -2439,7 +2513,21 @@ static int fit_network(const char *out, int keep, const double *lambda, int epoc
     }
     int sizes = 0;
     for (int g = 0; g < loader.group_count; g++) {
-        sizes |= 1 << loader.groups[g].size;
+        const int size = loader.groups[g].size;
+        sizes |= 1 << size;
+        if (Filters && nn_filters(size) != Filters) {
+            printf(
+                "nn.h gives %dx%d %d filters and another size here %d, and sizes fitted together "
+                "share their filters\n",
+                size, size, nn_filters(size), Filters);
+            return 1;
+        }
+        Filters = nn_filters(size);
+    }
+    printf("%d filters, as nn.h gives the sizes fitted\n", Filters);
+    if (!gpu_compile(kernel_source(), why, sizeof(why))) {
+        printf("%s\n", why);
+        return 1;
     }
 
     static NTModel model;

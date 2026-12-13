@@ -11,20 +11,22 @@
 
 /* A size has a network when nets/net<size>.bin exists, which `yapper nntrain` writes for each size
  * it fits and the build turns into build/nets/net<size>.h. Its arrays take their lengths from the
- * file, so one of another shape stops the build here rather than playing a part of its weights. */
-#define NN_BUILTIN(N)                                                                         \
-    _Static_assert(sizeof(Net##N##Filters) == sizeof(i16) * N * N * NN_INPUTS * NN_FILTERS && \
-                       sizeof(Net##N##Bias) == sizeof(i16) * NN_FILTERS &&                    \
-                       sizeof(Net##N##Skip) == sizeof(i32) * NN_BUCKETS * 4 &&                \
-                       sizeof(Net##N##L2) == sizeof(i16) * NN_BUCKETS * NN_L2 * NN_POOLS &&   \
-                       sizeof(Net##N##L2Skip) == sizeof(i16) * NN_BUCKETS * NN_L2 * 3 &&      \
-                       sizeof(Net##N##L2Bias) == sizeof(i32) * NN_BUCKETS * NN_L2 &&          \
-                       sizeof(Net##N##L3) == sizeof(i16) * NN_BUCKETS * NN_L3 * NN_L2 &&      \
-                       sizeof(Net##N##L3Bias) == sizeof(i32) * NN_BUCKETS * NN_L3 &&          \
-                       sizeof(Net##N##L4) == sizeof(i16) * NN_BUCKETS * NN_L3,                \
-                   "nets/net" #N ".bin was fitted for a network of another shape");           \
-    static const NNWeights Builtin##N = {Net##N##Filters, Net##N##Bias,   Net##N##Skip,       \
-                                         Net##N##L2,      Net##N##L2Skip, Net##N##L2Bias,     \
+ * file, so one of another shape, or of another width than nn.h gives its size, stops the build
+ * here rather than playing a part of its weights. */
+#define NN_BUILTIN(N)                                                                            \
+    _Static_assert(                                                                              \
+        sizeof(Net##N##Filters) == sizeof(i16) * N * N * NN_INPUTS * NN_FILTERS_##N &&           \
+            sizeof(Net##N##Bias) == sizeof(i16) * NN_FILTERS_##N &&                              \
+            sizeof(Net##N##Skip) == sizeof(i32) * NN_BUCKETS * 4 &&                              \
+            sizeof(Net##N##L2) == sizeof(i16) * NN_BUCKETS * NN_L2 * NN_POOLS(NN_FILTERS_##N) && \
+            sizeof(Net##N##L2Skip) == sizeof(i16) * NN_BUCKETS * NN_L2 * 3 &&                    \
+            sizeof(Net##N##L2Bias) == sizeof(i32) * NN_BUCKETS * NN_L2 &&                        \
+            sizeof(Net##N##L3) == sizeof(i16) * NN_BUCKETS * NN_L3 * NN_L2 &&                    \
+            sizeof(Net##N##L3Bias) == sizeof(i32) * NN_BUCKETS * NN_L3 &&                        \
+            sizeof(Net##N##L4) == sizeof(i16) * NN_BUCKETS * NN_L3,                              \
+        "nets/net" #N ".bin was fitted for another shape or width than nn.h gives its size");    \
+    static const NNWeights Builtin##N = {Net##N##Filters, Net##N##Bias,   Net##N##Skip,          \
+                                         Net##N##L2,      Net##N##L2Skip, Net##N##L2Bias,        \
                                          Net##N##L3,      Net##N##L3Bias, Net##N##L4};
 #if __has_include("nets/net3.h")
 #include "nets/net3.h"
@@ -69,15 +71,17 @@ NN_BUILTIN(8)
 #define NN_BUILTIN8 NULL
 #endif
 
+/* A size's network as a search reads it. What depends on the width is laid out at the size's own
+ * and has room for the widest. */
 typedef struct Net {
     /* [square][token][unit]: the token as its owner's view reads it, then as the other view
-     * does, a unit within each being orientation * NN_FILTERS + filter. */
+     * does, a unit within each being orientation * the size's filters + filter. */
     i16 *table;
     void *block;
-    _Alignas(64) i16 bias[NN_VIEW];
+    _Alignas(64) i16 bias[NN_VIEW(NN_FILTERS_MAX)];
     i32 skip[NN_BUCKETS][4];
     /* The head's layers by pairs of inputs, [pair][unit][which of the two]: see pair_products(). */
-    _Alignas(64) i16 l2_pairs[NN_BUCKETS][NN_POOLS / 2][NN_L2 * 2];
+    _Alignas(64) i16 l2_pairs[NN_BUCKETS][NN_POOLS_MAX / 2][NN_L2 * 2];
     i16 l2_skip[NN_BUCKETS][NN_L2][3];
     i32 l2_bias[NN_BUCKETS][NN_L2];
     _Alignas(64) i16 l3_pairs[NN_BUCKETS][NN_L2 / 2][NN_L3 * 2];
@@ -114,8 +118,9 @@ bool nn_install(int size, const NNWeights *weights) {
     if (!weights) {
         return true;
     }
-    const int squares  = size * size;
-    const size_t cells = (size_t)squares * NN_TOKENS * NN_HIDDEN;
+    const int squares = size * size, filters = nn_filters(size);
+    const int hidden = NN_HIDDEN(filters), pools = NN_POOLS(filters);
+    const size_t cells = (size_t)squares * NN_TOKENS * hidden;
     net->block         = malloc(cells * sizeof(i16) + 64);
     if (!net->block) {
         return false;
@@ -129,26 +134,26 @@ bool nn_install(int size, const NNWeights *weights) {
             const int cell = nn_cell(size, g, sq);
             for (int whose = 0; whose < NN_SIDES; whose++) {
                 for (int token = 0; token < NN_TOKENS; token++) {
-                    memcpy(net->table + ((size_t)sq * NN_TOKENS + token) * NN_HIDDEN +
-                               whose * NN_VIEW + g * NN_FILTERS,
+                    memcpy(net->table + ((size_t)sq * NN_TOKENS + token) * hidden +
+                               whose * NN_VIEW(filters) + g * filters,
                            weights->filters +
-                               ((size_t)cell * NN_INPUTS + whose * NN_TOKENS + token) * NN_FILTERS,
-                           NN_FILTERS * sizeof(i16));
+                               ((size_t)cell * NN_INPUTS + whose * NN_TOKENS + token) * filters,
+                           (size_t)filters * sizeof(i16));
                 }
             }
         }
     }
     for (int g = 0; g < NN_ORIENTATIONS; g++) {
-        for (int f = 0; f < NN_FILTERS; f++) {
-            net->bias[g * NN_FILTERS + f] = weights->bias[f];
+        for (int f = 0; f < filters; f++) {
+            net->bias[g * filters + f] = weights->bias[f];
         }
     }
     memcpy(net->skip, weights->skip, sizeof(net->skip));
     for (int bucket = 0; bucket < NN_BUCKETS; bucket++) {
         for (int unit = 0; unit < NN_L2; unit++) {
-            for (int k = 0; k < NN_POOLS; k++) {
+            for (int k = 0; k < pools; k++) {
                 net->l2_pairs[bucket][k / 2][unit * 2 + k % 2] =
-                    weights->l2[((size_t)bucket * NN_L2 + unit) * NN_POOLS + k];
+                    weights->l2[((size_t)bucket * NN_L2 + unit) * pools + k];
             }
         }
         for (int unit = 0; unit < NN_L3; unit++) {
@@ -201,21 +206,27 @@ int nn_feature(const Board *b, int sq) {
     return black ? -(token + 1) : token + 1;
 }
 
-static inline const i16 *row_of(const Net *net, int size, int sq, int feature) {
+/* Everything from here to the scores is compiled once for each size, by NN_SIZE() below, with
+ * `filters` that size's count: a constant, so every loop has a fixed length and its sums stay in
+ * registers, as when all sizes had one width. A count read as the search runs would cost that. */
+#define NN_KERNEL static inline __attribute__((always_inline))
+
+NN_KERNEL const i16 *row_of(const int filters, const Net *net, int size, int sq, int feature) {
     const int token  = (feature < 0 ? -feature : feature) - 1;
     const int square = (sq >> 3) * size + (sq & 7);
-    return net->table + ((size_t)square * NN_TOKENS + token) * NN_HIDDEN;
+    return net->table + ((size_t)square * NN_TOKENS + token) * NN_HIDDEN(filters);
 }
 
 /* The part of a token's row that view `view` reads: its owner's view reads the first half. */
-static inline const i16 *part_of(const i16 *row, int view, int feature) {
-    return row + (view ^ (feature < 0)) * NN_VIEW;
+NN_KERNEL const i16 *part_of(const int filters, const i16 *row, int view, int feature) {
+    return row + (view ^ (feature < 0)) * NN_VIEW(filters);
 }
 
-void nn_refresh(const Board *b, NNFrame *frame) {
-    const Net *net = &Nets[b->size];
+NN_KERNEL void refresh(const int filters, const Board *b, NNFrame *frame) {
+    const int units = NN_VIEW(filters);
+    const Net *net  = &Nets[b->size];
     for (int view = 0; view < NN_SIDES; view++) {
-        memcpy(frame->acc + view * NN_VIEW, net->bias, sizeof(net->bias));
+        memcpy(frame->acc + view * units, net->bias, (size_t)units * sizeof(i16));
     }
     memset(frame->feature, 0, sizeof(frame->feature));
     u64 occupied = b->owned[WHITE] | b->owned[BLACK];
@@ -223,11 +234,11 @@ void nn_refresh(const Board *b, NNFrame *frame) {
         const int sq       = pop_lsb(&occupied);
         const int feature  = nn_feature(b, sq);
         frame->feature[sq] = (i16)feature;
-        const i16 *row     = row_of(net, b->size, sq, feature);
+        const i16 *row     = row_of(filters, net, b->size, sq, feature);
         for (int view = 0; view < NN_SIDES; view++) {
-            const i16 *restrict part = part_of(row, view, feature);
-            i16 *restrict acc        = frame->acc + view * NN_VIEW;
-            for (int i = 0; i < NN_VIEW; i++) {
+            const i16 *restrict part = part_of(filters, row, view, feature);
+            i16 *restrict acc        = frame->acc + view * units;
+            for (int i = 0; i < units; i++) {
                 acc[i] = (i16)(acc[i] + part[i]);
             }
         }
@@ -246,14 +257,15 @@ typedef i16 NNVec __attribute__((vector_size(NN_VEC_BYTES), may_alias));
 
 #define NN_SLICE_VECS 8
 #define NN_SLICE      (NN_SLICE_VECS * (int)(sizeof(NNVec) / sizeof(i16)))
-_Static_assert(NN_VIEW % NN_SLICE == 0, "a view is carried a slice at a time");
 
 /* The rows first, then one pass over the accumulator, a slice at a time held in registers, from
  * the ancestor's straight into this frame. A pass a row reads and writes the whole accumulator
  * once per row, and it is most of a node's evaluation: E43. Adds wrap, so their order cannot
  * change the result. */
-void nn_derive(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched) {
-    const Net *net = &Nets[b->size];
+NN_KERNEL void derive(const int filters, const Board *b, NNFrame *frame, const NNFrame *from,
+                      u64 touched) {
+    const int units = NN_VIEW(filters);
+    const Net *net  = &Nets[b->size];
     memcpy(frame->feature, from->feature, sizeof(frame->feature));
     /* A square takes away at most one token and puts back at most one. */
     const i16 *adds[SQUARE_COUNT], *subs[SQUARE_COUNT];
@@ -266,11 +278,11 @@ void nn_derive(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched)
         if (now != was) {
             if (was) {
                 sub_feature[sub_count] = was;
-                subs[sub_count++]      = row_of(net, b->size, sq, was);
+                subs[sub_count++]      = row_of(filters, net, b->size, sq, was);
             }
             if (now) {
                 add_feature[add_count] = now;
-                adds[add_count++]      = row_of(net, b->size, sq, now);
+                adds[add_count++]      = row_of(filters, net, b->size, sq, now);
             }
             frame->feature[sq] = (i16)now;
         }
@@ -278,14 +290,14 @@ void nn_derive(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched)
     for (int view = 0; view < NN_SIDES; view++) {
         const i16 *add_parts[SQUARE_COUNT], *sub_parts[SQUARE_COUNT];
         for (int k = 0; k < add_count; k++) {
-            add_parts[k] = part_of(adds[k], view, add_feature[k]);
+            add_parts[k] = part_of(filters, adds[k], view, add_feature[k]);
         }
         for (int k = 0; k < sub_count; k++) {
-            sub_parts[k] = part_of(subs[k], view, sub_feature[k]);
+            sub_parts[k] = part_of(filters, subs[k], view, sub_feature[k]);
         }
-        for (int at = 0; at < NN_VIEW; at += NN_SLICE) {
+        for (int at = 0; at < units; at += NN_SLICE) {
             NNVec v[NN_SLICE_VECS];
-            const NNVec *in = (const NNVec *)(from->acc + view * NN_VIEW + at);
+            const NNVec *in = (const NNVec *)(from->acc + view * units + at);
             for (int j = 0; j < NN_SLICE_VECS; j++) {
                 v[j] = in[j];
             }
@@ -301,7 +313,7 @@ void nn_derive(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched)
                     v[j] -= row[j];
                 }
             }
-            NNVec *out = (NNVec *)(frame->acc + view * NN_VIEW + at);
+            NNVec *out = (NNVec *)(frame->acc + view * units + at);
             for (int j = 0; j < NN_SLICE_VECS; j++) {
                 out[j] = v[j];
             }
@@ -318,7 +330,7 @@ void nn_derive(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched)
 #define NN_Z_SHIFT 8 /* a third-layer unit, NN_QY * NN_Q3 to 1, down to NN_QY */
 _Static_assert(NN_QU << NN_POOL_SHIFT == 1 << 16, "a pooled 1 stands for 2^16 of the squares");
 _Static_assert(NN_POOLED_MAX <= 32767, "a pooled filter fits 16 bits");
-_Static_assert(((i64)NN_POOLS) * NN_POOLED_MAX * NN_L2_LIMIT < (1LL << 31) - (1LL << 28),
+_Static_assert(((i64)NN_POOLS_MAX) * NN_POOLED_MAX * NN_L2_LIMIT < (1LL << 31) - (1LL << 28),
                "a second-layer sum fits 32 bits, with room for its skip inputs and bias");
 _Static_assert(((i64)NN_L2) * NN_QY * NN_L3_LIMIT < (1LL << 31) - (1LL << 28),
                "a third-layer sum fits 32 bits, with room for its bias");
@@ -328,20 +340,22 @@ _Static_assert(((i64)NN_L3) * NN_QY * NN_L4_LIMIT < 1LL << 31, "the head's outpu
 
 typedef u16 NNUVec __attribute__((vector_size(NN_VEC_BYTES), may_alias));
 #define NN_LANES ((int)(sizeof(NNVec) / sizeof(i16)))
-_Static_assert(NN_FILTERS % NN_LANES == 0, "a view's filters are whole vectors");
 _Static_assert(NN_POOL_SHIFT == 5 && NN_QA << NN_POOL_SHIFT <= 32767,
                "the pool's one multiply rounds at this shift, inside 16 bits");
 
 /* One view's filters. Each square is cut before it is added, so the sums never leave 16 bits, and
- * in GCC's vectors, since clang widens the plain loop to 32: half the time, E48. Out of line:
- * inlined, clang derives the pools again for every row, E42. */
-static __attribute__((noinline)) void pool(const i16 *restrict acc, i16 *restrict pooled) {
-    NNUVec sums[NN_FILTERS / NN_LANES];
-    memset(sums, 0, sizeof(sums));
+ * in GCC's vectors, since clang widens the plain loop to 32: half the time, E48. A size's own copy
+ * is kept out of line: inlined, clang derives the pools again for every row, E42. */
+typedef void NNPool(const i16 *restrict acc, i16 *restrict pooled);
+
+NN_KERNEL void pool(const int filters, const i16 *restrict acc, i16 *restrict pooled) {
+    const int vecs = filters / NN_LANES;
+    NNUVec sums[NN_FILTERS_MAX / NN_LANES];
+    memset(sums, 0, (size_t)vecs * sizeof(NNUVec));
     const NNVec zero = {0}, top = zero + NN_QA;
     for (int g = 0; g < NN_ORIENTATIONS; g++) {
-        const NNVec *a = (const NNVec *)(acc + g * NN_FILTERS);
-        for (int j = 0; j < NN_FILTERS / NN_LANES; j++) {
+        const NNVec *a = (const NNVec *)(acc + g * filters);
+        for (int j = 0; j < vecs; j++) {
             NNVec z          = a[j] & (NNVec)(a[j] > zero);
             const NNVec over = (NNVec)(z > top);
             z                = (z & ~over) | (top & over);
@@ -356,7 +370,7 @@ static __attribute__((noinline)) void pool(const i16 *restrict acc, i16 *restric
 #endif
         }
     }
-    memcpy(pooled, sums, sizeof(sums));
+    memcpy(pooled, sums, (size_t)vecs * sizeof(NNUVec));
 }
 
 /* A layer of the head is small and dense. A dot product for each unit ends in a sum across a
@@ -369,7 +383,7 @@ typedef i32 NNWide __attribute__((vector_size(NN_VEC_BYTES), may_alias));
 #define NN_WIDE_LANES ((int)(sizeof(NNWide) / sizeof(i32)))
 _Static_assert(NN_L2 % NN_WIDE_LANES == 0 && NN_L3 % NN_WIDE_LANES == 0,
                "a layer's units are whole registers");
-_Static_assert(NN_POOLS % 4 == 0 && NN_L2 % 2 == 0, "inputs come in pairs, and pairs in twos");
+_Static_assert(NN_L2 % 2 == 0, "inputs come in pairs");
 
 static inline NNWide pair_products(NNVec weights, NNVec pair) {
 #if defined(__AVX2__)
@@ -411,13 +425,14 @@ static inline NNVec pair_of(const i16 *at) {
     return (NNVec)((NNWide){0} + both);
 }
 
-i64 nn_score(int size, const NNFrame *frame, const NNInputs *in) {
+NN_KERNEL i64 score(const int filters, NNPool *const pool_of, int size, const NNFrame *frame,
+                    const NNInputs *in) {
     const Net *net   = &Nets[size];
     const int bucket = in->bucket;
-    _Alignas(64) i16 pooled[NN_POOLS];
+    _Alignas(64) i16 pooled[NN_POOLS_MAX];
     /* The side to move's view is the half of its own colour, and its pools come first. */
-    pool(frame->acc + in->stm * NN_VIEW, pooled);
-    pool(frame->acc + (in->stm ^ 1) * NN_VIEW, pooled + NN_FILTERS);
+    pool_of(frame->acc + in->stm * NN_VIEW(filters), pooled);
+    pool_of(frame->acc + (in->stm ^ 1) * NN_VIEW(filters), pooled + filters);
 
     const i32 inputs[3] = {in->lead * (NN_QU / NN_LEAD_UNIT),
                            in->reserve * (NN_QU / NN_RESERVE_UNIT),
@@ -425,7 +440,7 @@ i64 nn_score(int size, const NNFrame *frame, const NNInputs *in) {
     /* The second layer, a pair of pools at a time into all its units. Two sets of sums, turn
      * about, so that one add does not wait for the last. */
     NNWide even[NN_L2 / NN_WIDE_LANES] = {0}, odd[NN_L2 / NN_WIDE_LANES] = {0};
-    for (int p = 0; p < NN_POOLS / 2; p += 2) {
+    for (int p = 0; p < NN_POOLS(filters) / 2; p += 2) {
         const NNVec a = pair_of(pooled + 2 * p), c = pair_of(pooled + 2 * p + 2);
         const NNVec *rows  = (const NNVec *)net->l2_pairs[bucket][p];
         const NNVec *rows2 = (const NNVec *)net->l2_pairs[bucket][p + 1];
@@ -469,4 +484,47 @@ i64 nn_score(int size, const NNFrame *frame, const NNInputs *in) {
     const i32 *skip = net->skip[bucket];
     return head * NN_SCALE * 64 / ((i64)NN_QY * NN_Q4) + (i64)skip[0] * in->lead +
            (i64)skip[1] * in->reserve + (i64)skip[2] * in->komi + skip[3];
+}
+
+/* A size's kernels, and what its width must hold for them. */
+#define NN_SIZE(N)                                                                                 \
+    _Static_assert(NN_FILTERS_##N % NN_LANES == 0, "a view's filters are whole vectors");          \
+    _Static_assert(NN_VIEW(NN_FILTERS_##N) % NN_SLICE == 0,                                        \
+                   "a view is carried a slice at a time");                                         \
+    _Static_assert(NN_POOLS(NN_FILTERS_##N) % 4 == 0, "pools come in pairs, and pairs in twos");   \
+    static __attribute__((noinline)) void pool##N(const i16 *restrict acc, i16 *restrict pooled) { \
+        pool(NN_FILTERS_##N, acc, pooled);                                                         \
+    }                                                                                              \
+    static void refresh##N(const Board *b, NNFrame *frame) { refresh(NN_FILTERS_##N, b, frame); }  \
+    static void derive##N(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched) {      \
+        derive(NN_FILTERS_##N, b, frame, from, touched);                                           \
+    }                                                                                              \
+    static i64 score##N(const NNFrame *frame, const NNInputs *in) {                                \
+        return score(NN_FILTERS_##N, pool##N, N, frame, in);                                       \
+    }
+NN_SIZE(3)
+NN_SIZE(4)
+NN_SIZE(5)
+NN_SIZE(6)
+NN_SIZE(7)
+NN_SIZE(8)
+
+/* The size in play picks its kernels: one jump, the same for a whole search. */
+#define NN_KERNELS(N) [N] = {refresh##N, derive##N, score##N}
+static const struct {
+    void (*refresh)(const Board *b, NNFrame *frame);
+    void (*derive)(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched);
+    i64 (*score)(const NNFrame *frame, const NNInputs *in);
+} Kernels[MAX_SIZE + 1] = {
+    NN_KERNELS(3), NN_KERNELS(4), NN_KERNELS(5), NN_KERNELS(6), NN_KERNELS(7), NN_KERNELS(8),
+};
+
+void nn_refresh(const Board *b, NNFrame *frame) { Kernels[b->size].refresh(b, frame); }
+
+void nn_derive(const Board *b, NNFrame *frame, const NNFrame *from, u64 touched) {
+    Kernels[b->size].derive(b, frame, from, touched);
+}
+
+i64 nn_score(int size, const NNFrame *frame, const NNInputs *in) {
+    return Kernels[size].score(frame, in);
 }

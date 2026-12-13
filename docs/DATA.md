@@ -235,9 +235,11 @@ built. After swapping one in by hand, check that bench changed: a copied file ca
 date, and `make` will then quietly do nothing. Bench plays 4x4 to 7x7, so a new 3x3 or 8x8 does not
 move it.
 
-The width is `NN_FILTERS` in `src/nn.h`, a multiple of 32, in each of the `NN_SIDES` views, and
-the head is `NN_L2` and `NN_L3`. A network of another shape stops the build, so to fit a new one,
-move the networks aside, build, which then counts flats, and fit.
+A size's width is its `NN_FILTERS_<size>` in `src/nn.h`, a multiple of 32, in each of the
+`NN_SIDES` views, and the head is `NN_L2` and `NN_L3`. A fit takes the width of the sizes in its
+games and stops if they differ, since sizes fitted together share their filters. A network of
+another shape or width stops the build, so to fit a new one, move that size's network aside,
+build, which then counts flats there, and fit.
 
 `--seed n`, before the game files, picks other first weights and another order of the
 positions, which is how to see how far two fits of the same games play apart. `--share 8=0.2`

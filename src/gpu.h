@@ -13,9 +13,13 @@
 
 typedef u64 GpuPtr;
 
-/* Loads the driver and the compiler, takes the first device, and compiles `source`. False with a
- * reason if any of it is missing, and then nntrain stops: it fits on nothing else. */
-bool gpu_open(const char *source, char *why, size_t why_size);
+/* Loads the driver and the compiler and takes the first device. False with a reason if any of it
+ * is missing, and then nntrain stops: it fits on nothing else. */
+bool gpu_open(char *why, size_t why_size);
+
+/* Compiles `source` for the card, once, after gpu_open(): apart from it so that a tool can find
+ * there is no card before the work that decides what its kernels are. */
+bool gpu_compile(const char *source, char *why, size_t why_size);
 
 /* The card's name, after gpu_open(). */
 const char *gpu_name(void);

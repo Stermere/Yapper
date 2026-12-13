@@ -80,6 +80,7 @@ static struct {
 
 static CUmodule Module;
 static char Name[256];
+static char Architecture[64];
 static char Error[512];
 
 static bool failed(CUresult result, const char *what) {
@@ -130,7 +131,7 @@ static Library open_any(const char *const *names, size_t count) {
         memcpy(&(slot), &found, sizeof(found));                                \
     } while (0)
 
-bool gpu_open(const char *source, char *why, size_t why_size) {
+bool gpu_open(char *why, size_t why_size) {
     Library driver = open_any(DriverNames, COUNT(DriverNames));
     if (!driver) {
         snprintf(why, why_size, "no CUDA driver");
@@ -180,15 +181,17 @@ bool gpu_open(const char *source, char *why, size_t why_size) {
     BIND(compiler, Rtc.log_size, "nvrtcGetProgramLogSize");
     BIND(compiler, Rtc.log, "nvrtcGetProgramLog");
     BIND(compiler, Rtc.destroy, "nvrtcDestroyProgram");
+    snprintf(Architecture, sizeof(Architecture), "--gpu-architecture=compute_%d%d", major, minor);
+    return true;
+}
 
+bool gpu_compile(const char *source, char *why, size_t why_size) {
     nvrtcProgram program;
     if (Rtc.create(&program, source, "kernels.cu", 0, NULL, NULL) != 0) {
         snprintf(why, why_size, "NVRTC would not take the source");
         return false;
     }
-    char arch[64];
-    snprintf(arch, sizeof(arch), "--gpu-architecture=compute_%d%d", major, minor);
-    const char *options[] = {arch, "--std=c++17"};
+    const char *options[] = {Architecture, "--std=c++17"};
     if (Rtc.compile(program, (int)COUNT(options), options) != 0) {
         size_t size = 0;
         Rtc.log_size(program, &size);

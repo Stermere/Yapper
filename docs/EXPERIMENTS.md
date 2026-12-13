@@ -248,6 +248,7 @@ in its entry.
 | E201 | the continuation row two plies back unread | Not kept | search |
 | E202 | a trainer that leaves the games on disk, and gen 19's first full fit | Kept: the trainer, and the fit as 6x6's network, +17.7 at 30+0.3 | data, network |
 | E203 | a second network asked only near a bar, and a unit that reads a square's row and column | Measurement; two tiers PASSED at STC on E91's pair, +22.8, nothing built | network, search |
+| E204 | 128 filters fitted on all of gen 19, alone and as a second tier, and what a match costs an engine's speed | Kept: 128 filters and the fit as 6x6's network, +72.1 at 30+0.3 | network, speed |
 
 Numbers with no entry of their own: E1 to E3 are rows of the harness table below; E118 is
 described inside E117; E175 (the long-control SPSA run), E176, E180, E181, E182 and E183 were
@@ -4715,7 +4716,8 @@ one tree takes 3.7% of the NNUE's leftover against a 20,000-node search at best,
 network takes 17.0%, and one model over every tree under 1% (3.5M evaluations of 42 games'
 searches, both networks on each). Gen 19's network averaged with master's at every evaluation
 against gen 19's alone: -3.5 +/- 24.6 over 398 games at 100,000 nodes. From #68's PTN, syntaks
-reaches Yapper's depth on 2.4 times fewer nodes: the gap is judgement a node.
+reports Yapper's depth on 2.4 times fewer nodes, which was read as judgement a node; the second
+look below found the two engines' depths are not one measure.
 
 **Two tiers.** A search asks an evaluation which side of a bar it is on (beta at a stand pat, beta
 plus RFP's margin in the main search, beta at the null move's and ProbCut's gates), and only 13%
@@ -4793,6 +4795,55 @@ line is new at an ask far more often (0.56 an ask) than at every evaluation (0.0
 speed at 3.5% of nodes. It went to no clock. What the unit would add to a network fitted on
 billions needs it in `nntrain`, and was not begun.
 
+**A second look, 12 December**, the user having said to keep looking. Measurement only: no match
+against syntaks, nothing of its games kept, its binary asked by TEI for scores on positions of
+Yapper's own games and of people's. Withdrawn from the first reading: a stronger side's stack moves
+cost Yapper's score 1.5 to 2.1 times its flats whoever the side is, Yapper at twice the nodes
+included; syntaks's score tells the result no better than Yapper's to ply 24 and leads by 0.013
+to 0.031 nats from there, where twice the nodes leads by 0.001 to 0.009 (a first table that put
+its lead in the opening had split a match's games by who had White); on equal nodes the two reach
+the same deepest line while syntaks counts two to four more plies of depth; and the ladder's fall
+with depth was syntaks beaten by roads at depth 6 (43% of Yapper's wins there, 82% against the
+older build), not Yapper scaling worse. On positions of Yapper's games and of people's, syntaks's
+score at depths 1 to 6 and at 1,000 to 1M nodes is no better a judge of the result than Yapper's,
+and on people's games worse by 0.007 to 0.014 at equal nodes. It takes 41% of its wins by road
+where the mirror has 10%, twice the nodes or not; were those games to split as the rest do, the
+gap would be 70 less, and the rest is lost on flats, 378 to 53, a flat at a time from ply 24. A
+count is won by the side that places its own last stone (all 379 and all 53; 99% in self-play),
+by one flat in 54%. Tried and dead: shallow nodes ordered by the list the prior made for the same
+side above them, **-14.9 +/- 16.1** over 1,000 games at 100,000 nodes; master pruned far less
+(`LmpDepth` 1, `LmrDivisor` 400) needs four times the nodes to stand level with master (+24.4 +/-
+34.0) and lands no more roads on it (11% of its wins to 10%), so the pruning hides none; and
+nothing is solved late that Yapper misses (60 positions from ply 80, 1M nodes each); and a leaf
+that comes back within 50 of beta searched one ply by the search itself, in place of a second
+network, is level at equal nodes (-6.9, -13.0 and +0.0, each +/- 25 over 400 games at 100,000
+nodes, for under beta, over it and both; a stand pat just under beta is wrong 35% of the time and
+the ply that mends it costs what it gains). What the
+mirror has passed carried to syntaks at two thirds to all of its size (E66, E87, E102, E126 to
+#69; E109 with E112 and E121 the exception), so it is not misjudging what it sees gain. No count
+of the board, stage of the clock or hole in the pruning explains the gap: it reads as an engine
+further along the same road.
+
+**syntaks as the measure for four search settings**, which the user allowed; equal-node matches
+against it and its games' positions as starts for play stay not allowed. Master's tune build
+against syntaks 4f224c9, 500 games each at 8+0.08 on #69's book and seed, so the same 250 openings
+in each (matchq #76 to #80). They measure and decide nothing.
+
+| Setting | Elo | Games | Against the defaults, paired by opening | Lost by road |
+|---|---|---|---|---|
+| the defaults | -189.0 +/- 26.4 | +53 -301 =146 | | 114 |
+| `AnswerReduce` 0, replies to a road unreduced | -207.9 +/- 26.8 | +50 -318 =132 | -18.9 [-56.1, +18.7] | 111 |
+| `QuiesceDepth` 2 | -212.9 +/- 27.2 | +43 -316 =141 | -23.9 [-60.9, +12.7] | 130 |
+| `ProbcutDepth` 12, out of reach | -179.9 +/- 26.5 | +55 -293 =152 | +9.1 [-28.1, +46.4] | 80 |
+| `LmrDivisor` 240 for 194 | -182.6 +/- 24.6 | +59 -300 =141 | +6.4 [-30.0, +42.8] | 98 |
+
+None differs from the defaults by its noise: the mirror's verdict on these four stands against an
+unlike engine. Without ProbCut the losses move from roads to flats (80 and 213 for 114 and 187),
+level on the score, and two plies of road answers at a leaf do not lower the road losses. With the
+78 to 112 games where syntaks ran under 1.25% of its clock set aside, the five read -284 to -321.
+#69, before gen 19's network, read -197.9 +/- 18.0: the network's +28.0 in the mirror is +9 +/- 32
+here.
+
 **What it comes to.** By the stand-pat rule a second tier worth G at equal nodes and costing c
 node-times an ask is worth about 0.55 G - 9 c on a clock when the tiers stand near each other, and
 the pair is inside that (43 - 10 against 22.8 +/- 11.4): +20 to +35 for 128 filters, +10 to +60
@@ -4801,6 +4852,122 @@ nodes and lost its gain to speed (E91, E156, E157) is a second tier to price aga
 `TODO(engine):` the user's to decide: two tiers in master (a second network slot, the margin in
 `src/tune.h`, invariants 12, 14 and 16 held for both networks) with a wider network fitted on gen
 19 as the second; and whether the cross unit goes into `nntrain` to be read at scale.
+
+## E204: 128 filters fitted on all of gen 19, alone and as a second tier, and what a match costs an engine's speed
+
+**Verdict:** Kept: the network is 128 filters wide, and the fit of all of gen 19 at that width
+is 6x6's network. It **PASSED** against master at 8+0.08 on +70.6 +/- 21.6 over 434 games and at
+30+0.3 on **+72.1 +/- 18.9** over 508, after +114.3 +/- 27.7 at 100,000 nodes a move. The other
+sizes carry their 64 filters beside 64 of zeros until each is fitted at the width. As a second
+tier beside master's network the 128 keeps 44% to 63% of its gain at equal nodes and is the
+lesser engine. 256 filters cost 0.575 of the speed and were not fitted. Found on the way: seven
+engines at once, as every SPRT here runs, each run at three quarters of their speed unless each
+is held to a core. **Area:** network, speed.
+
+The user named the direction after E203: two tiers, or simply a bigger network. Gen 19's fit said
+which first: master's 64 filters end 16 epochs of 7.16B positions with no gap between fitted and
+held out (0.483197 and 0.481989) where gen 16's fit had 0.005, so the network is short of
+capacity, not of games. Everything ran in `external/build/e204` on scratch copies of master
+8677ca4, and went into `src/` and `nets/` only after both rungs passed. The full record is
+`external/experiments/E204.md`.
+
+**The trainer.** `nntrain` gives a hidden unit a thread and a block holds 1,024, master's shape
+exactly. E157's kernel (several units a thread, a warp still 32 neighbouring filters) went onto
+the streaming trainer: at 64 filters it writes master's network byte for byte.
+
+**The fit.** E202's recipe on all 189,536 files, 128 filters for 64 and 8 epochs for 16 (E178:
+the loss follows the rate, not the passes), 1.41M positions a second, 11.3 hours. Epoch k of 8
+against the 64's epoch 2k was ahead by 29 ten-thousandths against results after the first and 52
+after the last. Averaged: 0.477816 held out and 0.452515 against results, to master's 0.481189
+and 0.457626. On E194's seven yardsticks it leads master by 46 to 52 ten-thousandths on the six
+normal lists and 74 on the kinds (E91's width was worth 20 on gen 16). The engine reads it at a
+mean of 0.79 hundredths from the fit, 4 at worst. Fitted and held out still show no gap.
+
+**At equal nodes**, 100,000 a move against master, 400 games each on the same openings:
+
+| | Elo | Games |
+|---|---|---|
+| 128 filters alone | **+114.3 +/- 27.7** | +202 -75 =123 |
+| master + the 128 within 50 of any bar | +72.2 +/- 26.2 | +160 -78 =162 |
+| master + the 128 at a stand pat within 50 | +50.7 +/- 22.9 | +133 -75 =192 |
+
+**What it costs.** One engine alone on 12 middle-game positions to 1.5M nodes each. Master's own
+network written in a wider shape, the new filters weighed zero, searches master's tree node for
+node: 0.836 of the speed at 128 and 0.575 at 256, where E152's count of the network's share of a
+node says 0.84 and 0.64. The fit itself runs at 0.95 to 0.96 of master, its tree a third of a ply
+deeper on the same nodes with more of them ending at the table (with Hash 1 it runs at its
+width's 0.82).
+
+**Seven at once is another machine.** `load.py`, the same positions, so many copies searching at
+once, Hash 64, Mnps a copy:
+
+| | master | the 128 fit | of master |
+|---|---|---|---|
+| alone | 1.74 to 1.81 | 1.68 to 1.73 | 0.95 to 0.96 |
+| 7 at once, as `match.py` starts them | 1.37 to 1.40 | 1.12 to 1.13 | 0.81 |
+| 7 at once, each held to a core of its own | 1.86 to 1.88 | 1.56 to 1.57 | 0.84 |
+
+Left to Windows' scheduler seven busy engines each run at 0.74 of their speed, and held to a core
+each (`SetProcessAffinityMask`) master runs as it does alone: it is the scheduler, not the
+memory. A match says the same. At a fixed 400,000 nodes a move, seven games at once, the same 70
+games move for move took 0.211 s a move as `match.py` starts its engines and 0.161 with each
+worker and its two engines held to one core (`match_pin.py`, a scratch copy with that one
+change): 1.31 times the speed, and 1.35 with the 128 as one side. Every SPRT here has played at
+three quarters of the nodes its clock could buy. `match.py` does not pin; `TODO(engine):` the
+user's to decide. Every speed in this log was taken alone, and for the 128 that is not a match's
+speed: pinned or not it runs at 0.82 to 0.84 of master in a match (0.836 by the equal-node
+matches' own seconds a move; the two tiers 0.88 at any bar and 0.95 at stand pats, where alone
+they read 0.97 and 1.02). What in its tree is dear there was not found: not the hash alone, and
+not the table's size (the filters kept as the trainer wrote them, an eighth of the 42 MB, in file
+order or by orbit, bench the same, pass selftest and run at 0.95 to 0.98 and 0.98 to 1.01 of the
+spread table alone, seven at once and pinned, as E127 found at 64).
+
+**On a clock.** Matchq #81, `w128e8.exe` against master 8677ca4, 8+0.08 on [0, 5], the 12k book,
+seed 2052: PASSED at 434 games on **+70.6 +/- 21.6**, +150 -63 =221, pairs [0, 39, 74, 82, 22],
+LLR 2.97, no game near either clock. 114 at equal nodes less 0.81 of the speed at 2.2 to 2.6 Elo
+a percent is 65 to 72. Matchq #84, the same pair at 30+0.3 on [0, 5], seed 2053: PASSED at 508
+games on **+72.1 +/- 18.9**, +169 -65 =274, pairs [4, 28, 102, 100, 20], LLR 2.95, no forfeit;
+master ran under 1.25% of its clock in 13 games and the 128 in 5, each losing all of its own. The
+gain did not shrink as the clock grew. One fit, so the numbers are this fit's and not the
+recipe's. The two tiers of the table above, each against master alone at 8+0.08 on [0, 5], which
+by their seconds a move should read about +40: matchq #82, the 128 asked within 50 of any bar,
+PASSED at 650 games on **+47.9 +/- 16.6**, +196 -107 =347, pairs [6, 46, 150, 99, 24], LLR 2.94.
+A second network gains on a clock, and less than the wider one alone. `TODO(engine):` #83, the
+128 asked at a stand pat.
+
+**A nested second tier: exact, and no cheaper.** If the 128's first 64 filters were master's own,
+an ask would need a frame of the other 64 alone. `nntrain --nest` (scratch) holds a narrower
+network's filters still as the first of a wider one, to the integer, and an engine built on it
+searches the same nodes as the plain two tiers with every score equal. By a cycle counter around
+the ask it costs 1.3 to 1.7 node-times against the plain build's 1.3 to 1.8: the frames come a
+quarter cheaper and reading two frames costs the scoring what they saved. No nested fit was run.
+
+**A width for each size.** Written 128 wide with zeros, the other sizes' networks score as before
+and ran at 0.81 to 0.84 of their speed. So the width is a line a size in `src/nn.h`,
+`NN_FILTERS_3` to `NN_FILTERS_8`: `nn.c` compiles its kernels once for each size with that
+size's count a constant in them, and the trainer fits at the width of the sizes in its games,
+refusing a list whose sizes differ. On four positions a size to 1.5M nodes, one core, engines
+turn about, 3x3 to 5x5, 7x7 and 8x8 at 64 run at 0.97 to 1.00 of master (0.98 over three
+batches) on the same nodes, and 6x6 at 128 level with the all-128 build (0.99 to 1.01, alone and
+seven at once). The 2% is not the frame, now sized for the widest (frames end to end at the
+size's own length, or 2 KB longer, ran the same), nor the table the kernels are reached by (a
+switch ran 0.98 of it, and master with the same functions kept out of line ran level).
+
+**Kept** (`ship.py`, `stage.py`, `psz.py`): 128 filters on 6x6 and 64 on the rest, the wide
+kernel in `src/nntrain.c`, and the fit as `nets/net6.bin`; the other sizes' networks are as they
+were. With master's 6x6 network written 128 wide with zeros the bench is master's 1007614: the
+widening is exact. With the fit it is 1024721 from `make`, `make release` and `make TUNE=on`,
+`make check` passes, every size searches its opening to the nodes it did, and the trainer writes
+the bytes it wrote before, at 128 on 6x6 and at 64 on 5x5 alone and with 7x7. Not tried: 16
+epochs, a second seed, the other sizes at 128.
+
+**256 filters.** The tree builds with the second layer's limit at 192 for the 32-bit sums, a
+limit that would bind (both networks' largest such weights sit on 384): one epoch of a 24M list
+read 0.483128 against results so, and 0.479313 with a weight of 1 at 128 for 256 and a bit less
+of shift after it, which keeps master's range of 1.5 (the 128 reads 0.479261 there, a list too
+small to judge a width on). It would fit in about 20 hours. At every node it starts at 0.69 of
+the 128's speed, about 90 Elo, where the first doubling was worth 114 at equal nodes; on this
+processor (AVX2, no 512-bit registers) it was not begun.
 
 ## Mistakes worth not repeating
 
@@ -4840,6 +5007,10 @@ nodes and lost its gain to speed (E91, E156, E157) is a second tier to price aga
   Beside perftdiff an E3 had 470 time losses in 1200 games. A GPU fit on two threads lifted the
   same binary by 72 against syntaks at an eighth and 94 against Topaz, E42: self-play shares a
   slowdown, a rival does not, so compare only gauntlets run alike.
+- **A speed taken alone is not a match's speed.** Seven engines at once, left to Windows'
+  scheduler, each run at three quarters of what they run pinned to a core or alone, and the 128
+  that read 0.95 of master alone ran at 0.82 to 0.84 in a match: time a build seven at once, or
+  read a fixed-node match's seconds a move, before pricing its speed in Elo, E204.
 - **A chain is shown dead before it is started again.** Killed by a name that did not match its
   host, E101's chain ran twice into one log; match command lines and count matches after starting.
 - **Every non-comment line of `external/games/queue.txt` is `<kind> <cap> <path> <label>`, or
