@@ -212,7 +212,7 @@ filters beat one of 128 at the same cost by +88 in self-play, and by 57 and 103 
 engines: EXPERIMENTS.md E44.
 
 **The board's symmetries are in the weights.** A size's hidden units are its filters in each view,
-128 of them on 6x6 for 2048 units, each seen through all eight rotations and reflections of the
+192 of them on 6x6 for 3072 units, each seen through all eight rotations and reflections of the
 board, and the output weighs the eight alike.
 Turning a position only permutes each filter's units, so the score cannot change, and selftest
 holds that exactly, for any weights. Training stores each filter once. That is an eighth of the
@@ -244,7 +244,8 @@ dead. Without it the head stays alive and the network holds out and plays the sa
 **It is integer.** Activations are clipped to [0, 1], where 1 is 255, and squared; each square is
 cut to 16 bits before it is pooled, so the pools are summed in 16 bits. Every layer of the head
 is 16-bit inputs times 16-bit weights summed in 32 bits, and each layer's units are cut back to 16
-bits before the next reads them. A size's network file gives each array the count the trainer
+bits before the next reads them. Past 128 filters the second layer's weights are written in 128ths
+rather than 256ths, so its sum over the wider pools still fits. A size's network file gives each array the count the trainer
 wrote, the header the build makes from it gives the array no other length, and the engine checks
 those against its own shape, so a build of another shape will not compile with it: given a
 length, C would fill the missing weights with zeros and the engine would play on them. Every build scores
@@ -279,20 +280,21 @@ git LFS, which the build turns into C so the binary carries them: its filters wi
 of its squares, and its own head. A size without a network counts flats. Only the size in play is spread into the table a search reads, tens of megabytes, built
 when a game of that size starts and freed when another size does: `nn_select()`. The weights of
 the other sizes stay in the binary, never read, so the engine holds one table at a time, 55 MB in
-all on 6x6 where the six tables at once came to 150, E119. That was at 64 filters: at 128 the
-table is 42 MB on 6x6 where it was 21.
+all on 6x6 where the six tables at once came to 150, E119. That was at 64 filters: at 192 the
+table is 64 MB on 6x6 where it was 21.
 
 **The width is what the data can fill, a size at a time.** 64 filters ended a fit of gen 19's 7B
 positions with no gap between fitted and held out, and 128 fitted on the same games played +70.6
 +/- 21.6 at 8+0.08 and +72.1 +/- 18.9 at 30+0.3, at 0.82 to 0.84 of the speed in a match; on gen
-16's 0.6B the same doubling was worth +8.8. So each size has a count of its own, a line a size in
-`src/nn.h`: 128 on 6x6 and 64 on the others, whose games would not fill more. A node pays for
+16's 0.6B the same doubling was worth +8.8; 192 on gen 19 played +52.5 over the 128 at equal
+nodes and +13.8 at 30+0.3, E205. So each size has a count of its own, a line a size in
+`src/nn.h`: 192 on 6x6 and 64 on the others, whose games would not fill more. A node pays for
 every filter, so `nn.c` compiles its kernels once for each size with that size's count a constant
 in them, and a narrow size's loops are as short and as fixed as if no size were wider: the other
 sizes run at 0.98 to 1.00 of what they did at 64 alone, where written 128 wide with zeros they
 ran at 0.81 to 0.84. A frame has room for the widest and a narrower size fills the front of it. A
 network of another width than its size's stops the build. 256 filters cost 0.575 of the speed on a
-processor without 512-bit registers: EXPERIMENTS.md E91, E204.
+processor without 512-bit registers: EXPERIMENTS.md E91, E204, E205.
 
 The trainer lays the filters on an 8x8 grid, each board with its edges on the grid's edges, the
 near half of each line counted from one edge and the rest from the other, so sizes fitted together

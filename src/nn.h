@@ -23,7 +23,7 @@
 #define NN_FILTERS_3 64
 #define NN_FILTERS_4 64
 #define NN_FILTERS_5 64
-#define NN_FILTERS_6 128
+#define NN_FILTERS_6 192
 #define NN_FILTERS_7 64
 #define NN_FILTERS_8 64
 
@@ -74,18 +74,20 @@ static inline int nn_filters(int size) {
 /* The head's fixed point. A filter's squares pooled over the orientations are cut by
  * NN_POOL_SHIFT to fit 16 bits, after which a pooled 1 is NN_QU and stands for QA * QA / 2^16 of
  * the squares, and the fit reads them so. A weight of 1 is NN_Q2, NN_Q3 and NN_Q4 by layer, and a
- * unit of the head is cut back to 16 bits, where 1 is NN_QY, before the next layer reads it. */
-#define NN_POOL_SHIFT 5
-#define NN_QU         2048
-#define NN_Q2         256
-#define NN_Q3         256
-#define NN_Q4         256
-#define NN_QY         16384
+ * unit of the head is cut back to 16 bits, where 1 is NN_QY, before the next layer reads it.
+ * Past 128 filters the second layer's 1 is 128, or its sum would outgrow 32 bits: a network's
+ * width says how its weights are written, so a file needs nothing more. */
+#define NN_POOL_SHIFT  5
+#define NN_QU          2048
+#define NN_Q2(filters) ((filters) > 128 ? 128 : 256)
+#define NN_Q3          256
+#define NN_Q4          256
+#define NN_QY          16384
 
 /* The largest weight a trainer may write in each layer, which keeps every sum in 32 bits. */
-#define NN_L2_LIMIT 384
-#define NN_L3_LIMIT 512
-#define NN_L4_LIMIT 1024
+#define NN_L2_LIMIT(filters) (NN_Q2(filters) * 3 / 2)
+#define NN_L3_LIMIT          512
+#define NN_L4_LIMIT          1024
 
 /* The skip inputs in the units both the fit and the head read them in. */
 #define NN_LEAD_UNIT    16

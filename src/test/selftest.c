@@ -430,7 +430,7 @@ static void network_games(int size, int games, int halfkomi) {
         l2_skip[i] = (i16)(rng() % 65) - 32;
     }
     for (int i = 0; i < NN_BUCKETS * NN_L2; i++) {
-        l2_bias[i] = (i32)(rng() % (NN_QU * NN_Q2 / 2)) + NN_QU * NN_Q2 / 4;
+        l2_bias[i] = (i32)(rng() % (NN_QU * NN_Q2(width) / 2)) + NN_QU * NN_Q2(width) / 4;
     }
     for (int i = 0; i < NN_BUCKETS * NN_L3 * NN_L2; i++) {
         l3[i] = (i16)(rng() % 129) - 64;

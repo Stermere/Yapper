@@ -57,7 +57,7 @@
  * still fit 16 bits with the bias added. */
 #define NT_FILTER_LIMIT    1.5f
 #define NT_BIAS_LIMIT      1.98f
-#define NT_L2_LIMIT        ((float)NN_L2_LIMIT / NN_Q2)
+#define NT_L2_LIMIT        ((float)NN_L2_LIMIT(Filters) / NN_Q2(Filters))
 #define NT_L3_LIMIT        ((float)NN_L3_LIMIT / NN_Q3)
 #define NT_L4_LIMIT        ((float)NN_L4_LIMIT / NN_Q4)
 #define NT_HEAD_BIAS_LIMIT 4.0f
@@ -409,8 +409,8 @@ static inline double unit_of(const NTModel *model, u64 i) {
     if (i < model->l2_at) {
         return NN_SCALE * 64.0 / skip_units[(i - model->skip_at) % 4];
     }
-    return i < model->l2_bias_at   ? NN_Q2
-           : i < model->l3_at      ? (double)NN_QU * NN_Q2
+    return i < model->l2_bias_at   ? NN_Q2(Filters)
+           : i < model->l3_at      ? (double)NN_QU * NN_Q2(Filters)
            : i < model->l3_bias_at ? NN_Q3
            : i < model->l4_at      ? (double)NN_QY * NN_Q3
                                    : NN_Q4;
@@ -2081,7 +2081,7 @@ static const char *kernel_source(void) {
              MAX_SIZE * MAX_SIZE, SQUARE_COUNT, NN_BUCKETS, (double)NN_QA, (double)NN_SCALE,
              (double)NT_LEAD_UNIT, (double)NT_RESERVE_UNIT, (double)NT_KOMI_UNIT, NT_BETA1,
              NT_BETA2, (double)NT_FILTER_LIMIT, (double)NT_BIAS_LIMIT, NT_POOLS, NN_L2, NN_L3,
-             (double)NN_QU, (double)NN_Q2, (double)NN_Q3, (double)NN_Q4, (double)NN_QY,
+             (double)NN_QU, (double)NN_Q2(Filters), (double)NN_Q3, (double)NN_Q4, (double)NN_QY,
              (double)NT_POOL, (double)NT_L2_LIMIT, (double)NT_L3_LIMIT, (double)NT_L4_LIMIT,
              (double)NT_HEAD_BIAS_LIMIT, NT_SLOTS, ratios, KernelBody);
     return source;

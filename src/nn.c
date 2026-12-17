@@ -326,16 +326,14 @@ NN_KERNEL void derive(const int filters, const Board *b, NNFrame *frame, const N
  * orientations, so every layer above is 16 by 16 bits into 32. */
 #define NN_POOLED_MAX \
     (NN_ORIENTATIONS * ((NN_QA * NN_QA + (1 << (NN_POOL_SHIFT - 1))) >> NN_POOL_SHIFT))
-#define NN_Y_SHIFT 5 /* a second-layer unit, NN_QU * NN_Q2 to 1, down to NN_QY */
-#define NN_Z_SHIFT 8 /* a third-layer unit, NN_QY * NN_Q3 to 1, down to NN_QY */
+/* A second-layer unit, NN_QU * NN_Q2 to 1, down to NN_QY. */
+#define NN_Y_SHIFT(filters) ((filters) > 128 ? 4 : 5)
+#define NN_Z_SHIFT          8 /* a third-layer unit, NN_QY * NN_Q3 to 1, down to NN_QY */
 _Static_assert(NN_QU << NN_POOL_SHIFT == 1 << 16, "a pooled 1 stands for 2^16 of the squares");
 _Static_assert(NN_POOLED_MAX <= 32767, "a pooled filter fits 16 bits");
-_Static_assert(((i64)NN_POOLS_MAX) * NN_POOLED_MAX * NN_L2_LIMIT < (1LL << 31) - (1LL << 28),
-               "a second-layer sum fits 32 bits, with room for its skip inputs and bias");
 _Static_assert(((i64)NN_L2) * NN_QY * NN_L3_LIMIT < (1LL << 31) - (1LL << 28),
                "a third-layer sum fits 32 bits, with room for its bias");
-_Static_assert((NN_QU * NN_Q2) >> NN_Y_SHIFT == NN_QY && (NN_QY * NN_Q3) >> NN_Z_SHIFT == NN_QY,
-               "each unit is cut to NN_QY");
+_Static_assert((NN_QY * NN_Q3) >> NN_Z_SHIFT == NN_QY, "a third-layer unit is cut to NN_QY");
 _Static_assert(((i64)NN_L3) * NN_QY * NN_L4_LIMIT < 1LL << 31, "the head's output fits 32 bits");
 
 typedef u16 NNUVec __attribute__((vector_size(NN_VEC_BYTES), may_alias));
@@ -459,8 +457,8 @@ NN_KERNEL i64 score(const int filters, NNPool *const pool_of, int size, const NN
         const i16 *ws = net->l2_skip[bucket][j];
         i32 v         = net->l2_bias[bucket][j] + ws[0] * inputs[0] + ws[1] * inputs[1] +
                 ws[2] * inputs[2] + sums[j];
-        v    = v < 0 ? 0 : v > NN_QU * NN_Q2 ? NN_QU * NN_Q2 : v;
-        y[j] = (i16)((v + (1 << (NN_Y_SHIFT - 1))) >> NN_Y_SHIFT);
+        v    = v < 0 ? 0 : v > NN_QU * NN_Q2(filters) ? NN_QU * NN_Q2(filters) : v;
+        y[j] = (i16)((v + (1 << (NN_Y_SHIFT(filters) - 1))) >> NN_Y_SHIFT(filters));
     }
     /* The third, the same way from the second's units. */
     NNWide units[NN_L3 / NN_WIDE_LANES];
@@ -492,6 +490,11 @@ NN_KERNEL i64 score(const int filters, NNPool *const pool_of, int size, const NN
     _Static_assert(NN_VIEW(NN_FILTERS_##N) % NN_SLICE == 0,                                        \
                    "a view is carried a slice at a time");                                         \
     _Static_assert(NN_POOLS(NN_FILTERS_##N) % 4 == 0, "pools come in pairs, and pairs in twos");   \
+    _Static_assert((i64)NN_POOLS(NN_FILTERS_##N) * NN_POOLED_MAX * NN_L2_LIMIT(NN_FILTERS_##N) <   \
+                       (1LL << 31) - (1LL << 28),                                                  \
+                   "a second-layer sum fits 32 bits, with room for its skip inputs and bias");     \
+    _Static_assert((NN_QU * NN_Q2(NN_FILTERS_##N)) >> NN_Y_SHIFT(NN_FILTERS_##N) == NN_QY,         \
+                   "a second-layer unit is cut to NN_QY");                                         \
     static __attribute__((noinline)) void pool##N(const i16 *restrict acc, i16 *restrict pooled) { \
         pool(NN_FILTERS_##N, acc, pooled);                                                         \
     }                                                                                              \

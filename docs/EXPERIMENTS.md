@@ -249,6 +249,7 @@ in its entry.
 | E202 | a trainer that leaves the games on disk, and gen 19's first full fit | Kept: the trainer, and the fit as 6x6's network, +17.7 at 30+0.3 | data, network |
 | E203 | a second network asked only near a bar, and a unit that reads a square's row and column | Measurement; two tiers PASSED at STC on E91's pair, +22.8, nothing built | network, search |
 | E204 | 128 filters fitted on all of gen 19, alone and as a second tier, and what a match costs an engine's speed | Kept: 128 filters and the fit as 6x6's network, +72.1 at 30+0.3 | network, speed |
+| E205 | 192 filters on 6x6, and two ways to fit them better | Kept: 192 filters and the 16-epoch fit as 6x6's network, +13.8 at 30+0.3 | network |
 
 Numbers with no entry of their own: E1 to E3 are rows of the harness table below; E118 is
 described inside E117; E175 (the long-control SPSA run), E176, E180, E181, E182 and E183 were
@@ -4750,8 +4751,9 @@ computed at 3.6% of nodes, where the 128 at every node runs at 0.828. Matchq #74
 tier:10:50:2` against the same binary as `tier:0:0`, 8+0.08 on [0, 5], the 12k book, seed 2035:
 PASSED at 1,664 games on **+22.8 +/- 11.4**, +495 -386 =783, pairs [34, 181, 313, 250, 54], LLR
 2.96, no forfeit. E91's 128 at every node was +8.8 +/- 24.8 on a clock. The pair is two
-generations old and stands for the rule, not for something to ship. `TODO(engine):` its test at
-30+0.3 on [0, 5], matchq #75, for whether the rule holds as the clock grows.
+generations old and stands for the rule, not for something to ship. Matchq #75, the same pair at
+30+0.3 on [0, 5], seed 2038: PASSED at 1,286 games on **+28.2 +/- 12.9**, +366 -262 =658, pairs
+[20, 139, 252, 181, 51], LLR 2.95, no forfeit. The rule holds as the clock grows.
 
 **The cross unit.** In the lab (`nnue_lab.py` on `teach8`, the control 0.496630 held out and
 0.450086 against results) a unit for every square, made from what one small network says of it
@@ -4931,9 +4933,10 @@ master ran under 1.25% of its clock in 13 games and the 128 in 5, each losing al
 gain did not shrink as the clock grew. One fit, so the numbers are this fit's and not the
 recipe's. The two tiers of the table above, each against master alone at 8+0.08 on [0, 5], which
 by their seconds a move should read about +40: matchq #82, the 128 asked within 50 of any bar,
-PASSED at 650 games on **+47.9 +/- 16.6**, +196 -107 =347, pairs [6, 46, 150, 99, 24], LLR 2.94.
-A second network gains on a clock, and less than the wider one alone. `TODO(engine):` #83, the
-128 asked at a stand pat.
+PASSED at 650 games on **+47.9 +/- 16.6**, +196 -107 =347, pairs [6, 46, 150, 99, 24], LLR 2.94;
+matchq #83, the 128 asked at a stand pat, PASSED at 1,396 games on **+23.9 +/- 11.8**, +369 -273
+=754, pairs [20, 142, 303, 188, 45], LLR 2.96. A second network gains on a clock, the more the
+more often it is asked, and asked at every node, as the wider network alone, it gains most.
 
 **A nested second tier: exact, and no cheaper.** If the 128's first 64 filters were master's own,
 an ask would need a frame of the other 64 alone. `nntrain --nest` (scratch) holds a narrower
@@ -4968,6 +4971,72 @@ of shift after it, which keeps master's range of 1.5 (the 128 reads 0.479261 the
 small to judge a width on). It would fit in about 20 hours. At every node it starts at 0.69 of
 the 128's speed, about 90 Elo, where the first doubling was worth 114 at equal nodes; on this
 processor (AVX2, no 512-bit registers) it was not begun.
+
+## E205: 192 filters on 6x6, and two ways to fit them better
+
+**Verdict:** Kept: 6x6's network is 192 filters wide, and the fit of all of gen 19 at that width
+over 16 epochs is 6x6's network. It **PASSED** against master's 128 at 8+0.08 on +14.7 +/- 8.8
+over 2,776 games and at 30+0.3 on **+13.8 +/- 8.5** over 2,400. Past 128 filters a second-layer
+weight of 1 is 128, not 256, so the layer's sum stays in 32 bits; the other sizes keep 256, their
+64 filters and their speed. Fitting it over 32 epochs, or carrying it on at a lower end rate,
+gained nothing in play. Bench 916943. **Area:** network.
+
+**The fit** (the user, after E204's 128: "We should then try 192 as the next step", "we should
+run this to 16 epochs"), in a scratch tree at one width for every size
+(`external/build/e204/w192a`), with the fixed point E204 worked out for the 256 (a second-layer
+weight of 1 at 128, limit 192, its unit cut by 4 not 5) and E202's recipe: 28.2 hours. Its lead over the 128 at the same place on the cosine held near 20
+ten-thousandths against results from the second epoch to the last; over the 64 on its own
+schedule it grew from 57 to 72 in the last four, as the rate fell. Averaged: 0.476425 held out
+and **0.450391** against results, 21 ahead of the 128 (19 to 22 on the six normal yardsticks, 32
+on the kinds); the engine reads it at 0.90 hundredths from the fit, 5 at worst. Twice the 128's
+epochs are in the 21: the 128 at 16 epochs was not fitted. Against the 128 at 100,000 nodes a
+move, the same 400 openings: **+52.5 +/- 25.2**, +150 -90 =160, a little under half what the
+first doubling gave. It runs at 0.864 of master alone and 0.834 seven at once, 37 to 43 Elo.
+Matchq #85, the 192 (`w192e16.exe`, a 6x6-only scratch build) against master 0e12c9a, 8+0.08 on
+[0, 5], seed 2055: PASSED at 2,776 games on **+14.7 +/- 8.8**, +734 -617 =1425, pairs [70, 297,
+551, 386, 84], LLR 2.97, no game near either clock. The 30+0.3 test that a pass queues (#86)
+was taken off the queue unplayed by the user, for a better fit of the 192 first. None came, and
+the same pair went back on as #87, seed 2056: PASSED at 2,400 games on **+13.8 +/- 8.5**, +545
+-450 =1405, pairs [37, 240, 567, 303, 53], LLR 2.97, no game lost on time.
+
+**A better fit of the 192** (the user: "start a new fit aimed at training an even better net").
+The same fit over 32 epochs from scratch, judged by its epoch 2k against the 16-epoch fit's epoch
+k, the same place on the cosine: +4.8, -4.2, -3.8 and +1.5 ten-thousandths against results at
+k = 1 to 4, level as E178 was at 64 filters, and stopped there after 14.8 hours. At three times
+the width the loss still follows the rate, not the count of passes. The rate the schedule ends
+on (2% of the peak) had never been tried: the 16-epoch network carried on 2 epochs from its own
+net6.bin (`--from`, Adam fresh), the cosine from that end rate, 0.00004, down to a fiftieth of
+it, the last tenth averaged, 3.7 hours. It reads **0.449893** against results, 5.0 ahead, 2.6 to
+7.7 ahead on all seven yardsticks, the engine 1.06 hundredths from it and 10 at worst. Against
+the 16-epoch network at 100,000 nodes a move over 2,000 games on two sets of openings,
+**-4.7 +/- 11**, +559 -586 =855: level, where the loss's usual rate said +11, the second recipe
+gain of 5 ten-thousandths that does not play (E141's buckets, all data -0.0005, lost their SPRT
+at -11.0). Not kept. The width and the data were what played: twice the passes and a lower end
+rate, the two training levers left untried, do not.
+
+**In the source.** In master's per-size source the second layer's fixed point becomes a function
+of a size's width: `NN_Q2(filters)` is 128 past 128 filters and 256 below, `NN_L2_LIMIT(filters)`
+one and a half of that, the unit's shift 4 or 5, each a constant in its size's kernels, with the
+32-bit bound asserted size by size. A network file needs nothing new, its width saying how it is
+written. Gates (`external/build/e204/p192.py`): `make check`; `make release` and `make TUNE=on`
+bench as `make`, 916943; every other size searched to a fixed depth visits master's nodes; 6x6
+from four positions at depths 7 and 9 visits the nodes of the binary #85 and #87 passed on; the
+trainer writes the scratch 192 trainer's bytes at 192 and master's at 64. Searching 3M nodes from
+each size's opening, best of 3, the other sizes run at 0.98 to 1.04 of master, and 6x6 at 0.79 of
+master's 128, level with the scratch build.
+
+**Against syntaks** (the user: "Once this is finished I think we run another syntaks match to see
+where we are"), the staged build against syntaks 4f224c9 over 1000 games of 6s_4ply.txt seed 1,
+the openings of #68 and #69, which master 9b6dcd0 played before gen 19's network:
+
+| control | 9b6dcd0 | 192 filters | road losses | flat losses | flat wins | syntaks under 1.25% | its clock held |
+|---|---|---|---|---|---|---|---|
+| 8+0.08, #88 | -197.9 +/- 18.0 | **-129.7 +/- 16.7** | 236 -> 198 | 371 -> 317 | 61 -> 111 | 180 -> 241 | -292 -> -252 |
+| 30+0.3, #89 | -230.7 +/- 18.5 | **-175.4 +/- 17.2** | 266 -> 268 | 378 -> 294 | 53 -> 74 | 90 -> 117 | -298 -> -255 |
+
+Three networks (gen 19's 64, then 128 and 192 filters) took 68 and 55 off the gap, against 113 and
+104 in the mirror over the same steps (E202, E204, E205). With syntaks's clock holding, about 40 at either control.
+At 30+0.3 the gain is all on the flat count, and the road losses do not move.
 
 ## Mistakes worth not repeating
 
