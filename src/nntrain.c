@@ -53,9 +53,10 @@
 /* Games of one size, generation and budget make a group, and the report scores each. */
 #define NT_GROUPS 32
 
-/* Weights stay inside what the fixed point can hold: 64 stones of the largest filter weight
- * still fit 16 bits with the bias added. */
-#define NT_FILTER_LIMIT    1.5f
+/* Weights stay inside what the fixed point can hold. A filter weight stays inside 8 bits besides:
+ * the engine then keeps its rows in 8, half as much for a node to read, and a fit loses nothing
+ * by it, E206. */
+#define NT_FILTER_LIMIT    (127.0f / NN_QA)
 #define NT_BIAS_LIMIT      1.98f
 #define NT_L2_LIMIT        ((float)NN_L2_LIMIT(Filters) / NN_Q2(Filters))
 #define NT_L3_LIMIT        ((float)NN_L3_LIMIT / NN_Q3)

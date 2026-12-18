@@ -223,6 +223,11 @@ the step the loss asks for. A row few positions reach then fades toward zero rat
 what a few examples left in it, and every size held out better for it: E97. The heads are left
 alone.
 
+Every step also holds a filter weight inside 8 bits, 127 where a weight of 1 is 255, since the
+engine keeps a network's rows in 8 bits when every one fits and in 16 when not. Master's 192
+carried on two epochs inside the limit fitted as well as without it: E206. A network fitted
+before the limit still plays, on rows of 16.
+
 Gen 11 is listed four times, which weighs it four times as heavily: listed once, as a twentieth of
 the positions, it hardly moved the network. A file listed again is read once and weighed again.
 Windows starts no command longer than 32,767 characters, so a long list goes in a file, a path a

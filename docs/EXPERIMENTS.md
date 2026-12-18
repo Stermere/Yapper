@@ -250,6 +250,8 @@ in its entry.
 | E203 | a second network asked only near a bar, and a unit that reads a square's row and column | Measurement; two tiers PASSED at STC on E91's pair, +22.8, nothing built | network, search |
 | E204 | 128 filters fitted on all of gen 19, alone and as a second tier, and what a match costs an engine's speed | Kept: 128 filters and the fit as 6x6's network, +72.1 at 30+0.3 | network, speed |
 | E205 | 192 filters on 6x6, and two ways to fit them better | Kept: 192 filters and the 16-epoch fit as 6x6's network, +13.8 at 30+0.3 | network |
+| E206 | a round with no new games: where a node's time goes on the 192, and its rows in 8 bits | Kept: 6x6's rows in 8 bits and the 192 carried on inside them, +11.2 at 30+0.3 | speed, network, search |
+| E207 | reverse futility without the network, after a late spread that wins its side no flat | Not kept | search, speed |
 
 Numbers with no entry of their own: E1 to E3 are rows of the harness table below; E118 is
 described inside E117; E175 (the long-control SPSA run), E176, E180, E181, E182 and E183 were
@@ -5038,6 +5040,198 @@ Three networks (gen 19's 64, then 128 and 192 filters) took 68 and 55 off the ga
 104 in the mirror over the same steps (E202, E204, E205). With syntaks's clock holding, about 40 at either control.
 At 30+0.3 the gain is all on the flat count, and the road losses do not move.
 
+## E206: a round with no new games: where a node's time goes on the 192, and its rows in 8 bits
+
+**Verdict:** Kept: 6x6's rows are in 8 bits, half as much for a node to read, and its network is master's
+carried on two epochs with every filter weight held there. It **PASSED** against master at 8+0.08
+on +30.0 +/- 13.2 over 1,080 games and at 30+0.3 on **+11.2 +/- 7.5** over 2,668. A network with a
+weight outside 8 bits keeps its rows in 16 and plays as before, as the other sizes' do; the trainer
+holds every later fit inside. Nothing else the round measured earned a match but the one E207
+took up. Bench 940709. **Area:** speed, network, search.
+
+The user put gen 20 off after E205: "no gen 20 yet I think before that we can do a round of
+improvments that do not require datagen since this engine is quite a bit stronger now and we can
+trust eval more than before". On master fbd7a6f, bench 916943. The full record is
+`external/experiments/E206.md`, the scratch trees `external/build/e206/`.
+
+**Where a node's time goes**, by cycle counters round a node's parts, over 12 middle-game
+positions of our own games searched to 1.5M nodes each:
+
+| Part | Share of the time | Cycles a call |
+|---|---|---|
+| frame update (`nn_derive`) | 27.5% | 870 to 885, 1.6 rows |
+| score (two pools and the head) | 20.9% | 735 |
+| prior | 7.1% | 9,300 a node that asks |
+| the rest of ordering | 7.9% | |
+| road ends, road by spread | 3.6%, 3.3% | |
+| table probe, move generation | 1.5%, 1.4% | 43 a probe |
+
+The network is 48% of a node. Leaves are a quarter of the nodes, not most: 65% of search nodes
+return by reverse futility, and seven in ten of those paid for a fresh evaluation to do it. The
+evaluation cache answers 27.9% of its asks, 31.0% at four times the size and 32.1% at sixteen
+(+1.4% and +1.6% speed): most asks are positions never seen. Frames made for a node with children
+are seldom wasted, 5.7% unused. Scoring a node from its ancestor's frame without writing its own,
+exact, gave +0.8% and +1.9%. Neither was taken further.
+
+**Can the search lean on the evaluation harder?** Every null-window node with no road to answer
+was filed by depth and by how far its evaluation lay from beta, with whether its search reached
+beta, and one reverse-futility return in 64 was searched instead; gen 19's 64-filter network went
+through the same source. 240M nodes each. How often a reverse-futility return would have fallen
+short:
+
+| Depth | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| 192 filters | 1.46% | 1.90% | 1.65% | 0.65% | 1.12% | 1.45% | 1.26% |
+| 64 filters | 1.54% | 2.07% | 1.76% | 0.60% | 0.93% | 1.16% | 1.34% |
+
+The 192 is no more right about its own search than the 64 was: by the margin cleared the two read
+5.14% and 5.20% just over the bar, 1.00% and 1.06% far over. A stronger evaluation moves where the
+search goes and leaves the margin as safe as it was, since each was measured against its own
+network's search. So tighter margins hold no ready gain. Above beta but too deep for the margin,
+the search reaches beta 99.85% of the time from depth 8: the shape of E200's deep ProbCut, which
+lost, at two to four times ProbCut's error, and not queued. Below beta the evaluation says little
+(300 a ply under at depth 1 still reaches beta 35.6% of the time), so razoring and futility stay
+dead. A move given main history by what it did to its side's evaluation read -35.7 +/- 25.6,
+-26.1 +/- 24.7 and -2.6 +/- 26.0 at three strengths over 400 games at 100,000 nodes: the median
+move "costs" 320, so with no offset every move tried is penalised. Foretelling a child's
+evaluation from its parent's and the move's running mean, to return by reverse futility without
+asking the network, looked too often wrong over every move alike (13.3 more wrong returns in a
+thousand at a reach of 87% of them, 6.8 at 54%) and was set aside; counted again by the move that
+led to the node it is E207.
+
+**Rows in 8 bits.** A token's row on a square is 3,072 16-bit units, and a frame update reads 1.6
+of them from a table of 63.7 MB: most of what a node reads from memory. 0.29% of the 192's filter
+weights lie outside 8 bits (11,553 of 3,981,312, from -290 to 253). Cut off there, not exact, the
+update takes 687 to 692 cycles against 870 to 877 and a node 7% less time. Three exact ways to
+keep master's weights were built, each with master's bench, and none was faster than master:
+
+| What keeps it exact | Update, cycles | Whole games, against master |
+|---|---|---|
+| a list for each half row of the units that do not fit, 4.5 on average | | +1.2% and -0.6% |
+| a 16-bit base for each (token, filter), with 146 weights left for a list | 941 to 952 | -0.1% and +1.3% |
+| the same, with a bit a half for "has a list" | | -0.5% and +1.7% |
+
+Cut-down copies say why: the update is bound by its loads, two 256-bit loads a cycle on this CPU,
+so one more operand for each register of the accumulator is 192 loads and about 100 cycles, the
+bases' own rows 60 to 90 and finding a half's list 50 even when it is empty, against 190 saved. A
+token's weights for one filter do lie close together over the cells; it is the adding that costs.
+Cutting the weights off with no fit costs 29 ten-thousandths on every yardstick, more than the
+step from 128 filters to 192 gained. So the fit keeps them there: the trainer already limits a
+filter weight at every step, at 1.5, and the limit becomes 127 units.
+
+**The fit.** Master's net6.bin carried on 2 epochs over all of gen 19 by E205's continuation
+recipe with the limit, 3.75 hours; its twin without the limit is E205's, which played level with
+master at equal nodes and was not kept.
+
+| Network | Against results | y-normal | y-20k | y-10k | y-5k | y-10kn | y-10ks | y-kinds |
+|---|---|---|---|---|---|---|---|---|
+| master (E205) | 0.450391 | 0.430509 | 0.441972 | 0.454416 | 0.470151 | 0.453386 | 0.448192 | 0.477300 |
+| carried on, no limit (E205) | 0.449893 | 0.429798 | 0.441205 | 0.453873 | 0.469896 | 0.452898 | 0.447676 | 0.476878 |
+| carried on, limited | **0.449800** | 0.429715 | 0.441050 | 0.453800 | 0.469830 | 0.452824 | 0.447537 | 0.476795 |
+
+The limit costs nothing the loss can see: level with the twin, 3.2 to 9.2 ten-thousandths ahead
+of master, the engine 1.13 hundredths from the fit and 12 at worst. Every filter weight lies in
+-127 to 127 and 0.08% of them sit at the limit, where 0.29% of master's lay outside it. A probe
+of 8 epochs on 1.3% of the data had read the limit at 2 to 5 ten-thousandths: that was the price
+of three minutes, not of the limit.
+
+**The engine** keeps a network's rows in 8 bits when every filter weight fits and in 16 as before
+when not, with the two kernels that read rows compiled for both, so master's network and the
+other sizes' play to the bit (bench 916943 with master's network). A narrow row is widened as it
+is added, one pointer a row and a slice as before: indexing each register from the row's start
+had the compiler hold eight indices and spill, 926 to 933 cycles on wide rows against master's
+870. Selftest plays half its random-network games on weights that fit 8 bits and half with one in
+sixteen outside, and now holds a fresh accumulator to the plain sum of its weights; before, a
+frame was only held to a refresh, and both read the same rows. On the limited network narrow rows
+search the nodes wide rows do (bench 940709 both ways) at 1.096 of their speed over four whole
+games at 1.3M nodes a move, and 1.075 seven engines at once; against master on its own network,
+whose tree runs 1.7% faster a node, 1.057 seven at once.
+
+**The match.** Matchq #90, `c8.exe` (master with the engine's change, the trainer's limit and the
+limited network) against master fbd7a6f, 8+0.08 on [0, 5], 6s_4ply_12k.txt, seed 2061: PASSED at
+1,080 games on **+30.0 +/- 13.2**, +304 -211 =565, pairs [15, 103, 224, 170, 28], LLR 2.95, no clock
+near its end. #91, the 30+0.3 test a pass queues, seed 2062: PASSED at 2,668 games on
+**+11.2 +/- 7.5**, +546 -460 =1662, pairs [27, 263, 685, 315, 44], LLR 2.99. A clock fell under 1.25%
+of its base in 44 of the new build's games and 43 of master's, each of them lost, as long games
+go at this control (#87: 21 and 40). #91 was paused twice for counting runs behind the guard and
+carried on from 428 and 566 games.
+
+**In the source.** `nn_install` keeps a network's rows in 8 bits when every filter weight fits and
+in 16 when not; `nn_refresh` and `nn_derive` are compiled for both at each size's width, and a
+size takes the pair its network allows: one jump, as before. `nntrain` holds a filter weight
+inside 127 at every step, where it held it inside 382, so every later fit of any size comes out in
+8 bits; the other sizes' networks, fitted before, have weights outside and play to the bit as
+they did. Gates (`external/build/e206/port.py`): `make check`; `make release`, `make TUNE=on` and
+`make ARCH=generic` bench as `make`, 940709, which is what the binary #90 and #91 passed on
+benches; every other size searched to a fixed depth visits master's nodes; 6x6 from four
+positions at depths 7 and 9 visits the passed binary's; the trainer writes the bytes of the one
+that made the fit, at 192 filters and at 64. Searching 3M nodes from each size's opening, best
+of 3, the other sizes run at 0.99 to 1.04 of master.
+
+## E207: reverse futility without the network, after a late spread that wins its side no flat
+
+**Verdict:** Not kept. 15.4% of all nodes returned so, for 11.4% more nodes a second at the same
+depth and, by the counts, 1.3% more wrong returns than reverse futility makes now; it **FAILED**
+against E206's build at 8+0.08 on -31.5 +/- 14.8 over 808 games, and read -39.3 +/- 24.2 at equal
+nodes. **Area:** search, speed.
+
+Over four whole games at 1.3M nodes a move, 115.5M of the 240.2M nodes (48.1%) are reverse
+futility returns the table did not answer: each asks the network for what its parent's evaluation
+had mostly said. 74.6% of them follow a spread. The foretold evaluation of a node is its
+parent's, turned round, plus a running mean of what the move has cost its side by the two
+evaluations round it (by side and whole move, an eighth of each new reading). A reading less that
+mean has a standard deviation of 270, and the parent's other children share little of it: the
+mean of the first four explains 8% of its variance, of every earlier child 17%, the parent's own
+0.2%. So the rule is in which nodes to trust, not in a sharper forecast.
+
+Counting copies (`pred3_patch.py` to `pred5_patch.py`, nothing pruned) file every node where the
+foretold evaluation clears reverse futility's bar: whether reverse futility returns there, and if
+not whether its search reached beta; one return in 64 is searched anyway, which gives reverse
+futility's own error on the same nodes. By the move that led to the node and what it did to the
+mover's flat lead, depths 1 to 3, clearing by 300:
+
+| The move | Share of the returns | More wrong in 1000 | Reverse futility's own in 1000 |
+|---|---|---|---|
+| a flat placed | 3.3% | 1.19 | 25.51 |
+| a wall or capstone placed | 2.8% | 2.19 | 9.70 |
+| a spread losing two flats or more | 3.8% | 0.55 | 0.95 |
+| a spread losing one | 9.7% | 1.41 | 2.24 |
+| a spread, the lead as it was | 12.2% | 1.43 | 2.99 |
+| a spread winning one | 17.2% | 11.58 | 8.90 |
+| a spread winning two or more | 4.7% | 26.25 | 16.66 |
+
+and for the spreads that win nothing, by the parent's move number: its first 20.40 more wrong in a
+thousand (0.5% of the returns), second and third 8.05 (1.2%), fourth to seventh 1.90 (4.1%), eighth
+and later 0.30 (20.0%). Reverse futility's own error runs from 0.9 in a thousand, after a late
+spread that lost two flats, to 65 and 74 after a first move that placed a flat or won two: the
+spread E80 found by node type, where three margins by type lost, so no margin by the move was
+tried here.
+
+**The rule:** at a node the table did not answer, reached by a spread that left its side's flat
+lead no better, the parent's fourth move or a later one, where reverse futility may return, the
+node returns the foretold evaluation when it clears the bar by 300. The checks for a road stand
+as they were, and only spreads keep a mean. By the counts that is 31.8% of the returns and 15.3% of
+all nodes, for 0.45 more wrong returns in a thousand where reverse futility's own are 1.78: about
+1.3% more wrong returns than it makes now.
+
+**The gate**, set before the build: 6% more nodes a second, or dropped. The prototype
+(`lz_patch.py` on E206's ported source) returns so at 36.96M of 240.0M nodes, 15.4%. Four whole
+games at 1.3M nodes a move, the builds in turn, twice: 116.72 and 118.03 s against 127.29 and
+128.80 s at the same mean depth (16.73 and 16.74), 1.543M and 1.526M nodes a second against 1.385M
+and 1.369M, **+11.4%**. Bench 923596, `make check` passes.
+
+**The match.** Matchq #92, `lzm.exe` against E206's build (`port.exe`, bench 940709), 8+0.08 on
+[0, 5], 6s_4ply_12k.txt, seed 2063: FAILED at 808 games on **-31.5 +/- 14.8**, +145 -218 =445,
+pairs [23, 119, 176, 80, 6], LLR -2.95, no clock near its end. Then the same pair at 100,000 nodes
+a move over 400 games: **-39.3 +/- 24.2**, +89 -134 =177. The returns themselves cost that, a node
+for a node, and the speed bought little of it back. The counts filed a wrong return by how often,
+as E80's did: 16,500 in 240M nodes. Each is a spread that is good where it has mostly been bad,
+which both the evaluation and the search would have said, and which is returned as bad at every
+depth reverse futility reaches, however late and reduced it came: not counted, but it is the move
+a search is there to find. The gate asked only for speed. A change that claims to alter almost
+nothing is level at equal nodes or it is not what it claims, and six minutes would have said so
+before the match.
+
 ## Mistakes worth not repeating
 
 ### Matches and how to read them
@@ -5080,6 +5274,9 @@ At 30+0.3 the gain is all on the flat count, and the road losses do not move.
   scheduler, each run at three quarters of what they run pinned to a core or alone, and the 128
   that read 0.95 of master alone ran at 0.82 to 0.84 in a match: time a build seven at once, or
   read a fixed-node match's seconds a move, before pricing its speed in Elo, E204.
+- **The editor's indexer is load too.** VS Code's C++ indexer wakes when a scratch tree is made
+  and ran through one whole timing run, master reading 161 s where it reads 133 to 139: wait for
+  it to go quiet, and take the builds in turn so a disturbance shows, E206.
 - **A chain is shown dead before it is started again.** Killed by a name that did not match its
   host, E101's chain ran twice into one log; match command lines and count matches after starting.
 - **Every non-comment line of `external/games/queue.txt` is `<kind> <cap> <path> <label>`, or
@@ -5114,6 +5311,12 @@ At 30+0.3 the gain is all on the flat count, and the road losses do not move.
   as slower in E32 is 5% faster with the slice in vector registers, E43; inlined, the second
   layer's pooling and rows rebuilt the pools for every row, 210 ns a score where the parts apart
   take 158, E42; and a PGO build read 517 Mnps by deleting most of make and unmake.
+- **Nodes a second of a build that searches another tree is not its speed.** Weights cut off at
+  8 bits read 8% to 11% more nodes a second where the cycles of the part changed said 7%: count
+  cycles round what changed, or time builds that visit the same nodes, E206.
+- **Fewer bytes read is not less time if it adds a load.** Three exact ways to keep 16-bit
+  weights in 8-bit rows each halved what the frame update read and none was faster: the update
+  is bound by loads a cycle, and each added one for every register, E206.
 
 ### Counts, proxies and choosing what to try
 
@@ -5124,6 +5327,10 @@ At 30+0.3 the gain is all on the flat count, and the road losses do not move.
   the time lost 12 when returned at, E80: the few that do not hold are the moves the search is
   there to find. Moves past the 32nd cut under 0.1% of the time and were two thirds of the work,
   yet cutting them gained nothing, E21.
+- **A change that should alter almost nothing is played at equal nodes before it is timed.**
+  E207 returned at 15% of nodes without the network, 1.3% more wrong returns by the counts and
+  11.4% more nodes a second, passed a gate set on speed alone and lost 31.5 at 8+0.08; at equal
+  nodes it read -39.3 in six minutes.
 - **A measured mean is not what a table will learn, and a table every node reads feeds on itself:
   print what it holds first.** E80 measured the evaluation 149 short on average where the search
   asks; E82's first build read a slot for the side alone, expecting it to hold that, but it held
@@ -5149,6 +5356,9 @@ At 30+0.3 the gain is all on the flat count, and the road losses do not move.
   under one.
 - **A quarter of the data does not judge a bigger network.** E128's buckets fitted worse on a
   quarter and lost at equal nodes, then fitted better on all of it and won there.
+- **What a limit costs after three minutes of fitting is not what it costs.** Eight epochs on
+  1.3% of the data read the 8-bit limit at 2 to 5 ten-thousandths; two epochs on all of it read
+  nothing, E206.
 - **A shape judged on a game's positions is judged where the network has nothing left to give.**
   There it is level with a deep search, and 230 off position by position where the search asks;
   E42 to E61 judged shapes on games alone: read both, E81.

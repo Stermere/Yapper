@@ -405,10 +405,49 @@ static void check_frame(const Board *b, NNFrame *frames, const Move *made, int p
     frame->computed = rng() % 3 != 0;
 }
 
+/* A fresh accumulator is the plain sum of its tokens' weights, in whichever form the engine keeps
+ * its rows: a frame is otherwise only held to a refresh, and both read the rows. */
+static void check_weights(const Board *b, const i16 *filters, const i16 *bias) {
+    const int size = b->size, width = nn_filters(size);
+    NNFrame fresh;
+    nn_refresh(b, &fresh);
+    bool same = true;
+    for (int view = 0; view < NN_SIDES; view++) {
+        for (int g = 0; g < NN_ORIENTATIONS; g++) {
+            i32 sums[NN_FILTERS_MAX];
+            for (int f = 0; f < width; f++) {
+                sums[f] = bias[f];
+            }
+            for (int at = 0; at < size * size; at++) {
+                const int feature = nn_feature(b, (at / size) << 3 | at % size);
+                if (!feature) {
+                    continue;
+                }
+                const int input =
+                    (view ^ (feature < 0)) * NN_TOKENS + (feature < 0 ? -feature : feature) - 1;
+                const i16 *row =
+                    filters + ((size_t)nn_cell(size, g, at) * NN_INPUTS + input) * width;
+                for (int f = 0; f < width; f++) {
+                    sums[f] += row[f];
+                }
+            }
+            const i16 *acc = fresh.acc + view * NN_VIEW(width) + g * width;
+            for (int f = 0; f < width; f++) {
+                same = same && acc[f] == (i16)sums[f];
+            }
+        }
+    }
+    char tps[TPS_BUFFER];
+    board_to_tps(b, tps, sizeof(tps));
+    CHECK(same, "fresh accumulator is not its weights' sum: %s", tps);
+}
+
 /* Random weights on every size, at that size's width, whatever is compiled in, so the network is
  * held to its gates before one has been trained. Symmetry holds for any weights, by construction.
+ * `narrow` keeps every filter weight in 8 bits, where the engine keeps its rows in 8 bits too;
+ * otherwise one in sixteen lies outside, as a fit without that limit leaves some.
  */
-static void network_games(int size, int games, int halfkomi) {
+static void network_games(int size, int games, int halfkomi, bool narrow) {
     static i16 filters[SQUARE_COUNT * NN_INPUTS * NN_FILTERS_MAX];
     static i16 bias[NN_FILTERS_MAX];
     static i32 skip[NN_BUCKETS * 4];
@@ -418,6 +457,9 @@ static void network_games(int size, int games, int halfkomi) {
     const int width = nn_filters(size);
     for (int i = 0; i < size * size * NN_INPUTS * width; i++) {
         filters[i] = (i16)(rng() % 129) - 64;
+        if (!narrow && rng() % 16 == 0) {
+            filters[i] = (i16)((rng() % 2 ? 1 : -1) * (int)(128 + rng() % 200));
+        }
     }
     for (int i = 0; i < width; i++) {
         bias[i] = (i16)(rng() % 201) - 100;
@@ -444,6 +486,7 @@ static void network_games(int size, int games, int halfkomi) {
     }
     const NNWeights random = {filters, bias, skip, l2, l2_skip, l2_bias, l3, l3_bias, l4};
     CHECK(nn_install(size, &random), "installing a network on %d", size);
+    CHECK(nn_narrow(size) == narrow, "rows of the wrong width on %d", size);
 
     static Move list[MAX_MOVES];
     static NNFrame frames[400];
@@ -454,6 +497,9 @@ static void network_games(int size, int games, int halfkomi) {
         Undo undo;
         for (int ply = 0; ply < 400; ply++) {
             check_frame(&board, frames, made, ply);
+            if (ply % 8 == 0) {
+                check_weights(&board, filters, bias);
+            }
             if (ply >= 2) {
                 check_eval(&board);
             }
@@ -666,9 +712,11 @@ int selftest_run(void) {
     }
     random_games(6, 200, 4);
     for (int size = MIN_SIZE; size <= MAX_SIZE; size++) {
-        network_games(size, 60, 0);
+        network_games(size, 30, 0, false);
+        network_games(size, 30, 0, true);
     }
-    network_games(6, 30, 4);
+    network_games(6, 15, 4, false);
+    network_games(6, 15, 4, true);
     printf("selftest: %llu checks, %d failures\n", (unsigned long long)Checks, Failures);
     return Failures;
 }

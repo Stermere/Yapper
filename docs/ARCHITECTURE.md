@@ -256,7 +256,11 @@ on the same rounded weights the engine runs, so the fit is what plays.
 scoring it did, a third of the search's time, E43; with the head, scoring costs about as much
 again. All of a carry's rows are applied in one pass, a slice of the accumulator at a time held in
 vector registers, from the ancestor's accumulator straight into the node's. An accumulator begins
-at the bias, so the pools have nothing to add, E127. The head's loops are
+at the bias, so the pools have nothing to add, E127. The rows are most of what a node reads from
+memory, so a network whose filter weights all fit 8 bits has its rows kept in 8, widened as they
+are added, and the trainer holds a filter weight there: 6% to 10% of 6x6's speed for no loss in the
+fit, where keeping wider weights exactly in narrow rows gave none, the update being bound by its
+loads, E206. A network with a weight outside keeps its rows in 16. The head's loops are
 written for what the compiler makes of them: each part was timed alone, and the obvious forms ran
 two to four times slower, E48.
 Its two layers are kept by pairs of inputs and summed with the multiply-add of adjacent lanes, a

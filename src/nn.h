@@ -140,6 +140,9 @@ const NNWeights *nn_builtin(int size);
 
 bool nn_ready(int size);
 
+/* Whether a size's network is kept with its rows in 8 bits: every filter weight fits. */
+bool nn_narrow(int size);
+
 /* The cell whose weights square `sq` of a board of `size` reads under symmetry `g`, both counted
  * rank by rank on that board. The trainer uses it too. */
 int nn_cell(int size, int g, int sq);
