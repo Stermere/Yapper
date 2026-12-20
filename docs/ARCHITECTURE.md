@@ -103,19 +103,24 @@ a position already failing high can only be confirmed by finding a win.
 ## The search
 
 Iterative deepening PVS with aspiration windows, a bucketed transposition table, null move,
-ProbCut, reverse futility, late move reductions and pruning, and singular extensions. Reductions
-are a ply stronger at a node expected to cut, and move-count pruning comes sooner when the side to
-move's evaluation has fallen since its last move. The null move does little here: a pass gives up
+ProbCut, reverse futility, late move reductions and pruning, and singular extensions. Move-count
+pruning comes sooner when the side to move's evaluation has fallen since its last move. A PV node
+has a singular margin of its own, a little under the rest's, and the ply more of reduction that a
+node expected to cut once had was tuned away: E209. The null move does little here: a pass gives up
 a placement, 450 on the evaluation's scale, so its search holds at a tenth of the nodes it is tried
 at, E74. So a node the
-evaluation puts above beta is first searched four plies shallower against a bound past beta, and
-cut if even that holds. It is right about 99% of the time, saves more the deeper the search, and
-from depth 7 passed only on a clock long enough to reach that depth, E112. The table move and the
-killers are tried
+evaluation puts above beta is first searched three plies shallower against a bound past beta, and
+cut if even that holds. Four plies shallower at beta + 100 it was right about 99% of the time,
+E75 and E115, saved more the deeper the search, and from depth 7 passed only on a clock long
+enough to reach that depth, E112; E209's tune made it three plies at 88, which has not been
+counted. The table move and the killers are tried
 before a move list exists, because most nodes cut on one of them. The rest go by history of the
-whole move, so each spread a stack can make keeps its own; a second history, of what answered the
-move before, measured neutral beside the prior and went, E65. On top of that goes a prior. From
-depth 4, `PriorDepth`, it is `prior.c`'s, a network fitted to the moves the search
+whole move, so each spread a stack can make keeps its own, and `ContWeight` sixteenths of a second
+history are added, kept for the other side's move before and the mover's own before that, with
+keys that tell placements and spreads apart, E162; E65's table of what answered the move before,
+keyed by a move's low byte, had measured neutral beside the prior and gone. On top of that goes a
+prior. From
+depth 3, `PriorDepth`, it is `prior.c`'s, a network fitted to the moves the search
 chose in self-play, which reads the position once and scores every move from that, E185. Every
 square gets a vector, a sum of rows for what stands on each square of the 3x3 window around it and
 for the board's whole facts. The whole board gets one from those, squeezed to a few units a square
@@ -127,8 +132,9 @@ move half again as often as the prior before it, which scored each move from fea
 and had no more to give: E52, E184. The position is turned to one orientation before it is read,
 the mean taken where turns tie, so that a position and its mirror images read alike to the last
 bit, and selftest holds that. Each size has weights of its own, `nets/prior<N>.bin`, already the
-integers played with. History is cut back at the start of every search, to three quarters by
-`HistoryKeep`, so the prior leads until the search has evidence of its own, which pays only with a
+integers played with. The main history is cut back at the start of every search, to thirteen
+sixteenths by `HistoryKeep`, and the second is kept whole, so the prior leads until the search has
+evidence of its own, which pays only with a
 network prior, E52. A node nearer the leaves cannot pay for reading the position that way, E100,
 and there, as on any board the prior has no weights for, the order is set by hand: a flat or
 capstone that leaves
@@ -150,8 +156,9 @@ A node answering a road plays only what can stop it, which `movegen_road_answer(
 the squares the road would be placed on: a placement on the one such square, a spread that lands on
 each of them or on a stone of a group each would join, and no placement at all when there are two.
 Anything else leaves a road to be placed, which selftest holds for every move it turns away. The
-third such reply and those after it are searched a ply shallower: never reduced before, their
-subtrees grew to nearly half of a deep search, E108, and the cut passed at 30+0.3, E109.
+fourth such reply and those after it are searched up to two plies shallower, as the depth allows:
+never reduced before, their subtrees grew to nearly half of a deep search, E108, and the cut
+passed at 30+0.3 from the third reply and by one ply, E109, where it stayed until E209's tune.
 
 The clock is shared out over the moves the game has left, worked out from the shorter reserve, so
 it runs down towards the end of the game rather than being spent early and left over. Moving time
@@ -160,14 +167,16 @@ Within a move it goes by what the search has found. No iteration starts past a t
 threshold is latest when the best move has just changed and comes down a step for each iteration
 it holds, with a little more after a fall in the score: another iteration names another move a
 third of the time in the first case and one time in seventeen once a move has held for seven, E76.
-The steps are tuned with the rest, E102.
+The steps are tuned with the rest, E102 and E209.
 
 The tree's shape is still the textbook one. Treating spreads as threats, sparing moves that
 threaten a road from reductions, and the improving flag in reverse futility and reductions were
-tested and dropped, E23 and E36, and reverse futility's margin was measured and left alone, E19.
+tested and dropped, E23 and E36, and reverse futility's margin, measured sound at 90 a ply, E19,
+has been the tuner's since, E66 to E209.
 A prover for forced roads, pruning spreads that leave the same tops as one that failed, and a leaf
 that answers a road by spread with only the moves that could stop it all lost, E50.
-The aspiration window has not been measured. Every number the search plays by, its margins,
+The aspiration window's numbers are the tuner's, E66 to E209, and widening it from the score
+returned was inconclusive, E159. Every number the search plays by, its margins,
 depths, reductions, history, prior weight, hand-set order, the evaluation's price for a road
 threat and the clock, is a line in `src/tune.h`, which `tools/tune.py` can reach in a
 `make TUNE=on` build. The search runs on one worker thread, and every piece of
@@ -176,8 +185,8 @@ per-search state lives in `Worker`, so Lazy SMP is a matter of having more of th
 ## The evaluation
 
 Every size is played by a network of its own, below, and `evaluate()` adds the one thing a fit
-cannot read: what a road threat is worth, set by hand, since no position a fit reads has a road
-hanging.
+cannot read: what a road threat is worth, a term outside the fit whose price the tuner sets,
+`ThreatOne` and `ThreatMany`, since no position a fit reads has a road hanging.
 Scores are in hundredths of a flat, because the search's margins are written in them.
 
 A size with no network counts flats. Nothing ships like that. It is there so that a

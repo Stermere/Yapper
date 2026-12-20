@@ -252,6 +252,8 @@ in its entry.
 | E205 | 192 filters on 6x6, and two ways to fit them better | Kept: 192 filters and the 16-epoch fit as 6x6's network, +13.8 at 30+0.3 | network |
 | E206 | a round with no new games: where a node's time goes on the 192, and its rows in 8 bits | Kept: 6x6's rows in 8 bits and the 192 carried on inside them, +11.2 at 30+0.3 | speed, network, search |
 | E207 | reverse futility without the network, after a late spread that wins its side no flat | Not kept | search, speed |
+| E208 | a hunt for a large gain in the search, and where a search's depth is held | Not kept; closed with nothing large found | search, speed |
+| E209 | SPSA at 30+0.3 over every tunable, played on eight cloud servers, and a fault in the tuner's step | Kept: 56 values, +39.6 at 30+0.3 and +33.6 at 120+1.2; game slots on other machines and the step's fix | tuning |
 
 Numbers with no entry of their own: E1 to E3 are rows of the harness table below; E118 is
 described inside E117; E175 (the long-control SPSA run), E176, E180, E181, E182 and E183 were
@@ -5232,6 +5234,183 @@ a search is there to find. The gate asked only for speed. A change that claims t
 nothing is level at equal nodes or it is not what it claims, and six minutes would have said so
 before the match.
 
+## E208: a hunt for a large gain in the search, and where a search's depth is held
+
+**Verdict:** Not kept, and closed by the user with nothing large found. The prior from depth 3
+**PASSED** at 8+0.08 on +10.7 +/- 7.3 over 3,326 games and was then left to SPSA, as a value of a
+tunable; the singular extension withheld reaches depth 16 in 0.35 of the nodes and loses 80 at
+equal nodes. **Area:** search, speed.
+
+Master 2008652, bench 940709. Every line had its gate written before its measurement, a line that
+claims to change little was played at equal nodes first (E207), and an equal-nodes screen only
+ruled out. The full record is `external/experiments/E208.md`, the scratch `external/build/e208/`.
+
+**The prior a ply shallower.** `PriorDepth` 3 against master's 4, the tune build both sides, 1,000
+games at 100,000 nodes a move: **+32.1 +/- 15.0**, for 5.7% more time a node. Depth 2 against 3
+read +21.6 +/- 15.3 for 8.1% more and depth 1 against 3 +32.4 +/- 15.8 for 21%: at 2.4 Elo a
+percent of time, depth 2 is a wash and depth 1 a loss. Matchq #93, 8+0.08 on [0, 5], seed 2082:
+PASSED, +779 -677 =1870, pairs [39, 395, 725, 433, 71]. Its 30+0.3 test (#95) was taken off the
+queue by the user at 312 games, not a result: "it is not the kind of thing we should be tuning by
+hand". A new value for a line of `src/tune.h` is SPSA's to propose; E209 began from 4.
+
+**The singular bar capped at beta.** Off the PV the bar lies above beta at 69% of tries. A capped
+bar's new returns would carry 16.9% of the tree, and their nodes fall short of beta 1.73 times as
+often as the returns master makes now (1.26% to 0.73%, one try in 16 searched instead, 173M
+nodes); the gate allowed 1.5. Not built: E116's, E200's and E80's family again.
+
+**The extension only where the node needs the move** (`SingularNeed`: no extension where the
+excluded search falls short of the bar but stands at beta or over; nothing returns that did not).
+1,000 games at 400,000 nodes a move: **+9.0 +/- 14.1**, +251 -225 =524, over its gate of +5. Its
+8+0.08 test (#96) was removed by the user at 1,228 games, on +0.6 +/- 11.6 and LLR -0.27:
+unfinished, not a result. Not kept.
+
+**Time to depth**, the user's direction on 2026-12-18. `ttd.py` searches 140 positions of our own
+games to a depth with every engine side by side; master against itself reads nodes identical and
+time 1.0018 [0.9932, 1.0105]. Twenty-five readers over eight lenses found 18 candidates, none over
+about 2% of time by its own sceptic. Measured:
+
+| Candidate | Reading | |
+|---|---|---|
+| a proven result in the table cuts at any depth | nodes to depth 16: 1.013 of master's; the loss half alone 1.010 | dropped |
+| the evaluation cache at 2^22 entries | 0.3% of time in game order | dropped |
+| continuation rows on cache lines and fetched before the list | 1.0% to 1.5% of time, bench unchanged | withdrawn |
+
+The last was ported, passed every gate, and was withdrawn on the user's word: "small speedups are
+not what I was after". Its release build read level with master's plain build where its plain
+build read 1.9% faster: layout moves a build as much as the change did.
+
+**Where the depth is held.** Nodes to depth 16 against master, one rule pushed a step (a map, not
+candidates):
+
+| Rule | Nodes to depth 16 |
+|---|---|
+| `SingularDepth` 12 (nearly off) / `SingularMargin` 160 | 0.60 / 0.55 |
+| `ProbcutDepth` 12 (off) / 5 / `ProbcutMargin` 60 | 1.63 / 0.77 / 0.80 |
+| `LmrDivisor` 150 / `LmrBase` 60 / `RfpMargin` 40 | 0.79 / 0.85 / 0.85 |
+| `LmpBase` 6 with `LmpImprovingBase` 13 | 0.89 |
+| `NmpBase` 3 with `NmpDivisor` 6 / `AnswerReduce` 2 / `RfpDepth` 10 | 1.00 / 0.99 / 1.00 |
+
+The singular extension holds the most, so it was withheld by the kind of node (`SingularSkip`,
+the excluded search and its return left as they are) and played, 1,000 games at 100,000 nodes:
+
+| Extension withheld at | Nodes to depth 16 | Result | Mean depth (master's) |
+|---|---|---|---|
+| PV nodes | 0.55 | **-46.8 +/- 16.6** | 11.78 (10.54) |
+| everywhere | 0.35 | **-79.9 +/- 16.3** | 12.58 (10.54) |
+| cut nodes with the bar at beta or under | 0.85 | **-10.4 +/- 15.9** | 10.73 (10.53) |
+
+PV nodes are 5% of the singular tries and their extension is 45% of the tree. 1.24 plies of depth
+at equal nodes lose 47 to it, and 2.04 plies lose 80 to all of it: the depth the counter shows is
+worth far less than the same nodes spent down the line the search believes. The other way, a
+margin of their own for PV nodes (`SingularPvMargin`, 41 = master's shared one): 20 read +11.5 +/-
+15.9 and 0 read -8.3 +/- 15.9 at 100,000 nodes. That one line rode into E209's tune build as a
+63rd parameter.
+
+## E209: SPSA at 30+0.3 over every tunable, played on eight cloud servers, and a fault in the tuner's step
+
+**Verdict:** Kept. The candidate's 56 values are `src/tune.h`'s defaults and `SingularPvMargin`
+its 63rd line, after **+39.6 +/- 14.4** at 30+0.3 on [0, 5] and **+33.6 +/- 15.3** at 120+1.2 on
+[-5, 0] against the values it started from; bench 601528 from 940709. Kept as tooling:
+`tools/tune.py` plays pairs on other machines, and its step no longer throws a value across its
+range from beside a bound. **Area:** tuning.
+
+`src/tune.h` held E102's values, tuned at 8+0.08 on a 64-filter network at about twice today's
+speed, and E208 had found the depth held by numbers. The user: "lets do a massive ltc spsa its
+time", then three times the pairs. Run `e209-ltc30`: master 2008652's tune build with E208's one
+line added (`SingularPvMargin`; bench 940709 as master's), 63 parameters, the clock's with them,
+30,000 pairs at 30+0.3, the 12k book, seed 209, `--r-end 0.002`. At home, 7 at once, that is
+about 200 hours.
+
+**Slots on other machines.** A pair is self-contained, so `tools/tune.py --worker` at the far end
+of a pipe is handed the run's limits and then a task a line; `--hosts` names such slots and the
+command that starts each, and they play beside the local ones. A slot whose pipe breaks is started
+again and its pair replayed; a worker whose pipe is gone kills its engines, but on Windows plays
+its pair out and ends at the closed pipe. Both engines of a pair are on one machine, so a slow
+machine shortens the clock for both and favours neither; `--clock-scale` stretches a session's
+clock for one.
+
+**The servers.** Eight CPX62 (16 shared cores), the account's limit, the tuner on the first with
+14 games and 15 on each other: 119 at once. Bench 940709 and one binary on all. With 16 searches
+at once they ran 1.36 to 1.64 Mnps for home's 1.32 to 1.34 under a match's load, so the clock was
+left alone. Five servers made that evening ran at half speed under the same CPU name (0.81 to 0.88
+Mnps) and were deleted and made again until none did.
+
+**The fault.** Since 2026-11-29 the draw narrows a parameter's two values to the room it has to
+its nearer bound, so beside a bound the two engines stand a sliver apart, and the step divided the
+pair's result by that separation. `HistoryLimit` drifted to its floor, and at pair 452 one result
+threw it from 4,249 to 65,536; it crossed its range thirteen times in 150 pairs. A pair's result
+is as noisy however close the engines are. Now, under half the separation asked for, the step is
+cut by the square of the shortfall, which is how the schedule sizes a step for any separation it
+asks for; rounding alone never takes a separation under half, so a value with room steps as it
+did. Of the earlier runs only E179's 5,000-node tune met the fault (79 throws in its first 439
+pairs, the first at pair 18), and nothing of that run was kept; E175, the other run since the
+draw changed, never moved a value more than 0.053 of its range in one pair. A value thrown exactly
+onto its ceiling then drew two engines alike and never moved again, which is where E179's
+`HistoryLimit` stayed; the draw now steps the inner engine a whole unit there. The 110 pairs
+played at home and the first 649 on the servers were dropped and the run began again from zero.
+
+The cure has a cost: a step now falls with the room that is left, so a value beside a bound leaves
+it slowly. `HistoryLimit`'s end separation, a twentieth of its range, is 3,072, more than the
+2,204 its default stands over its floor, so its steps were cut from the first pair (to a quarter
+there, to a six-hundredth at the end). Where it ended says that it did not want to rise much, not
+where in that corner it belongs. Its range should not end where it lives: narrowed, before the
+next run.
+
+**The run.** 30,000 pairs in 10 hours 31 minutes, 47.5 a minute. Plus against minus over the
+60,000 games: +12251 -12275 =35474, pairs [873, 7030, 14214, 7014, 869]. No game lost on time, 222
+threefold repetitions. Twelve slots failed as the run started and were started again, none
+after. No value moved a fiftieth of its range in one pair. The servers cost about $21 and
+are deleted.
+
+**The candidate** moves 56 of the 63 after rounding. Among them:
+
+| Parameter | Start | Ended | Candidate |
+|---|---|---|---|
+| `LmrDivisor` | 194 | 162.9 | 163 |
+| `LmrCutNode` | 1 | 0.33 | 0 |
+| `PriorDepth` | 4 | 2.54 | 3 |
+| `RfpMargin` / `RfpDepth` | 53 / 7 | 64.4 / 6.27 | 64 / 6 |
+| `NmpDepth` / `NmpDivisor` | 4 / 4 | 5.12 / 3.47 | 5 / 3 |
+| `ProbcutMargin` / `ProbcutReduction` | 100 / 4 | 87.9 / 3.49 | 88 / 3 |
+| `SingularMargin` / `SingularPvMargin` | 41 / 41 | 46.5 / 38.6 | 46 / 39 |
+| `LmpSlope` / `LmpImprovingSlope` | 3 / 4 | 1.69 / 1.85 | 2 / 2 |
+| `QuiesceDepth` | 1 | 1.76 | 2 |
+| `AnswerFrom` / `AnswerReduce` | 3 / 1 | 4.20 / 1.53 | 4 / 2 |
+| `HistoryLimit` / `ContLimit` | 6300 / 6300 | 4158 / 5064 | 4158 / 5064 |
+| `OrderRoadOurs` | 6080 | 4459 | 4459 |
+| `AspirationWindow` | 21 | 16.3 | 16 |
+| `TimeHard` | 303 | 338.1 | 338 |
+| `ContWeight` / `PriorWeight` | 16 / 5 | 13.5 / 6.63 | 14 / 7 |
+| `TimeMoves` / `TimeMovesMin` | 3 / 9 | 2.22 / 6.70 | 2 / 7 |
+| `TimeMovesPerStone` / `TimeIteration` | 150 / 57 | 140.3 / 63.5 | 140 / 64 |
+
+`PriorDepth` reached 3, which E208 had read at +10.7 at 8+0.08, and stayed off 2. The reductions
+grew (`LmrDivisor`), but a node expected to cut lost its ply more (`LmrCutNode`); the margins of
+reverse futility and of the singular test off the PV grew, and the PV's own margin ended 8 under
+the rest's, so more of its nodes are extended. `HistoryLimit` ended 62 over its floor, held there
+by the step's cure as much as by its results. `LmrCutNode` and `QuiesceDepth` round across a whole
+step from 0.33 and 1.76, and `ProbcutReduction` rounds down from 3.49 to an odd 3. `LmrDepth` went
+from 3 to 2 and plays as it did: no reduction is taken under depth 3.
+
+**The test.** A candidate tuned at 30+0.3 starts there (docs/TESTING.md). An 8+0.08 test (#98) was
+queued first by mistake and removed at 30 games, not a result. Matchq #99: the tune build both
+sides, the candidate's 56 values as options on one, 30+0.3 on [0, 5], 6s_4ply_12k.txt, seed 2092:
+**PASSED** at 634 games on **+39.6 +/- 14.4**, +146 -74 =414, pairs [5, 36, 167, 100, 9], LLR 2.95,
+two threefold repetitions and no game lost on time. The candidate's clock fell under 1.25% of its
+base in 41 games, of which it scored 2, and the start values' in 16, of which they scored none: a
+side that is losing thinks longer, and the candidate's clock goes nearer the wire. The queue added
+the 120+1.2 test on [-5, 0] itself, #100, seed 2093: **PASSED** at 446 games on
+**+33.6 +/- 15.3**, +80 -37 =329, pairs [0, 26, 134, 57, 6], LLR 2.99, four threefold repetitions
+and no game lost on time. There the candidate's clock fell under 1.25% in 22 games, of which it
+scored none, and the start values' in 8, of which they scored none.
+
+**The port.** The 56 values went into `src/tune.h`, and E208's one line into `src/search.c`: a PV
+node's singular margin is `SingularPvMargin`, the 63rd tunable. `make`, `make release`,
+`make TUNE=on` and `make ARCH=generic` bench 601528, and `make check` passes. What was tested is
+what ships: to depth 12 on 28 positions the built source searches node for node what the binary of
+#99 and #100 searches under the candidate's options, and so does its own tune build at its
+defaults.
+
 ## Mistakes worth not repeating
 
 ### Matches and how to read them
@@ -5285,6 +5464,15 @@ before the match.
   `exit` met an earlier job's `exit 0` and started at once beside an SPRT, E42.
 - **A racetrack run can hang with both engines idle: run it under `timeout`.** E52's Topaz
   gauntlet hung four hours on its last game, holding up everything queued behind it.
+- **A rented machine is timed before it plays.** Five of thirteen servers of one type and CPU
+  name ran the engine at half the others' speed, 1.03 to 1.12 Mnps on a lone bench for the others'
+  1.71 to 1.98, E209.
+- **A tune's largest single move is read through its first few hundred pairs.** A step divided
+  by the sliver left beside a bound threw `HistoryLimit` across its whole range from pair 452, and
+  had done it 79 times in E179's run unseen, E209.
+- **A script that ends a paid run is tried on its last line.** E209's closing script compared a
+  count that carried Windows' carriage return, took the finished run for a paused one and deleted
+  no server; it failed the safe way, and was watched.
 - **Read the log of a run that ends suspiciously fast.** The first SPRT played no games, as
   Windows will not start a relative path with forward slashes, and its exit code read success.
 
@@ -5331,6 +5519,9 @@ before the match.
   E207 returned at 15% of nodes without the network, 1.3% more wrong returns by the counts and
   11.4% more nodes a second, passed a gate set on speed alone and lost 31.5 at 8+0.08; at equal
   nodes it read -39.3 in six minutes.
+- **Depth on the counter is not strength.** Withholding the singular extension reached depth
+  16 in a third of the nodes, searched 2 plies deeper at equal nodes and lost 80; at PV nodes
+  alone, 1.24 plies deeper and 47 down, E208.
 - **A measured mean is not what a table will learn, and a table every node reads feeds on itself:
   print what it holds first.** E80 measured the evaluation 149 short on average where the search
   asks; E82's first build read a slot for the side alone, expecting it to hold that, but it held

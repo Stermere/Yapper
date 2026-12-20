@@ -42,6 +42,23 @@ may take cannot change the binary between one session and the next. --pause lets
 played finish and then exits; Ctrl+C, a closed window or a reboot lose only those pairs, which
 --resume draws again.
 
+A pair takes the same minutes of clock on any machine, so a long run's length is how many pairs
+play at once. --hosts names a file of game slots on other machines, played beside the ones here;
+a line is a name, how many games at once, and the command that starts one worker there, split at
+its spaces with no quoting:
+
+    box2 15 ssh -o ServerAliveInterval=15 root@10.0.0.2 cd yapper && python3 tools/tune.py --worker
+
+A slot waits on its pipe with no deadline of its own, so give ssh a keepalive, or a machine that
+vanishes holds its pair for hours. A worker plays the engine that is there, --engine: build it
+from the run's source and compare its bench, since nothing here checks it. A slot that fails five
+times running is given up, and a session with none left stops, its state saved.
+
+Both engines of a pair are on one machine, so a slow machine is a shorter clock for both, not an
+edge for either. --clock-scale stretches the session's clock on every slot, the ones here too, to
+make up for it: measure the engine's speed there under the load it will have, against the machine
+the rung was set on. Neither is kept in the run's state: give them again with --resume.
+
 Stdlib only.
 """
 
@@ -50,10 +67,12 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import csv
+import dataclasses
 import json
 import math
 import multiprocessing
 import os
+import queue
 import random
 import shutil
 import subprocess
@@ -202,6 +221,154 @@ def run_task(task: Task) -> tuple[list[float], list[str]]:
     return scores, endings
 
 
+# -- other machines
+
+
+def serve(engine: str) -> int:
+    """A game slot for a tuner elsewhere. Reads the run's Config as a line of JSON, then a Task a
+    line, and answers each with a line of scores and endings. Ends when the pipe does."""
+    first = json.loads(sys.stdin.readline())
+    config = Config([engine], first["options"], match.Limits(**first["limits"]), first["size"],
+                    first["halfkomi"])
+    WORKER["config"] = config
+    WORKER["plus"] = match.Engine(config.command, dict(config.options))
+    WORKER["minus"] = match.Engine(config.command, dict(config.options))
+
+    def orphaned() -> None:
+        # A pipe that dies mid-game would leave this playing for nobody, beside the slot that
+        # replaces it. The shell that started this goes with the pipe. Windows keeps a dead
+        # parent's id, so there a worker plays its pair out and ends at the closed pipe.
+        parent = os.getppid()
+        while os.getppid() == parent:
+            time.sleep(2.0)
+        for side in ("plus", "minus"):
+            WORKER[side].process.kill()
+        os._exit(1)
+
+    threading.Thread(target=orphaned, daemon=True).start()
+    print(json.dumps({"ready": True}), flush=True)
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        scores, endings = run_task(Task(d["k"], d["deltas"], d["plus"], d["minus"], d["openings"]))
+        print(json.dumps({"scores": scores, "endings": endings}), flush=True)
+    for side in ("plus", "minus"):
+        WORKER[side].process.kill()
+    return 0
+
+
+class Slot:
+    def __init__(self, host: str, command: list[str]):
+        self.host, self.command = host, command
+        self.process: subprocess.Popen | None = None
+        self.failures = 0
+        self.pairs = 0
+
+    def ask(self, first: str, line: str) -> dict:
+        if self.process is None or self.process.poll() is not None:
+            self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, text=True, encoding="utf-8")
+            self.process.stdin.write(first + "\n")
+            self.process.stdin.flush()
+            if not json.loads(self.process.stdout.readline() or "{}").get("ready"):
+                raise EOFError("the worker did not start")
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+        answer = self.process.stdout.readline()
+        if not answer:
+            raise EOFError("the pipe closed")
+        return json.loads(answer)
+
+    def stop(self) -> None:
+        if self.process is not None:
+            self.process.kill()
+            self.process = None
+
+
+class Farm:
+    """The slots of a --hosts file. A slot whose pipe breaks is started again and its pair is
+    played again, there or elsewhere; one that fails five times running is given up, and the run
+    carries on with the rest while any is left."""
+
+    GIVE_UP = 5
+
+    def __init__(self, path: str, config: Config):
+        self.first = json.dumps({"options": config.options, "size": config.size,
+                                 "halfkomi": config.halfkomi,
+                                 "limits": dataclasses.asdict(config.limits)})
+        self.slots: list[Slot] = []
+        # utf-8-sig: PowerShell writes a mark at the head of a file, which would hide a comment.
+        for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
+            words = raw.split()
+            if not words or words[0].startswith("#"):
+                continue
+            if len(words) < 3 or not words[1].isdigit():
+                raise ValueError(f"a line is a name, games at once and a command: {raw!r}")
+            self.slots += [Slot(words[0], words[2:]) for _ in range(int(words[1]))]
+        if not self.slots:
+            raise ValueError(f"{path} names no slots")
+        self.alive = len(self.slots)
+        self.closing = threading.Event()
+        self.lock = threading.Lock()
+        self.idle: queue.Queue = queue.Queue()
+        for slot in self.slots:
+            self.idle.put(slot)
+        self.pool = concurrent.futures.ThreadPoolExecutor(len(self.slots))
+
+    def submit(self, task: Task) -> concurrent.futures.Future:
+        return self.pool.submit(self.call, task)
+
+    def call(self, task: Task) -> tuple[list[float], list[str]]:
+        line = json.dumps(dataclasses.asdict(task))
+        while True:
+            slot = self.idle.get()
+            if slot is None or self.closing.is_set():
+                self.idle.put(slot)  # for the next one waiting
+                raise RuntimeError("no slot on another machine is left" if slot is None
+                                   else "the session is stopping")
+            try:
+                answer = slot.ask(self.first, line)
+                scores, endings = answer["scores"], answer["endings"]
+            except (OSError, ValueError, EOFError, KeyError) as error:
+                slot.stop()
+                if self.closing.is_set():
+                    # close() broke the pipe: a retry would start a worker and play the pair
+                    # again for nobody, and the interpreter would wait for it at exit.
+                    self.idle.put(slot)
+                    raise RuntimeError("the session is stopping") from error
+                slot.failures += 1
+                print(f"\n{slot.host}: {error!r}, failure {slot.failures} running",
+                      file=sys.stderr, flush=True)
+                if slot.failures >= self.GIVE_UP:
+                    with self.lock:
+                        self.alive -= 1
+                        if self.alive == 0:
+                            self.idle.put(None)
+                    continue
+                self.closing.wait(15.0 * slot.failures)
+                self.idle.put(slot)
+                continue
+            slot.failures = 0
+            slot.pairs += len(scores) // 2
+            self.idle.put(slot)
+            return scores, endings
+
+    def summary(self) -> str:
+        hosts: dict[str, list[int]] = {}
+        for slot in self.slots:
+            entry = hosts.setdefault(slot.host, [0, 0])
+            entry[0] += slot.pairs
+            entry[1] += slot.failures < self.GIVE_UP
+        return "  ".join(f"{host} {pairs}/{live}" for host, (pairs, live) in hosts.items())
+
+    def close(self) -> None:
+        self.closing.set()
+        for slot in self.slots:
+            slot.stop()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+
 class Run:
     def __init__(self, name: str):
         self.name = name
@@ -223,6 +390,8 @@ class Run:
         self.book: str | None = None
         self.hash_mb = 0
         self.concurrency = 1
+        self.hosts: str | None = None  # this session's, like clock_scale: not in the state
+        self.clock_scale = 1.0
         self.seed = 0
         self.cursor = 0
         self.elapsed = 0.0  # seconds spent playing, over every session
@@ -326,6 +495,11 @@ class Run:
             ck = max(min(ck, p.value - p.lo, p.hi - p.value), 0.5)
             plus[p.name] = rounded(p.clamp(p.value + ck * d))
             minus[p.name] = rounded(p.clamp(p.value - ck * d))
+            if plus[p.name] == minus[p.name] and p.hi > p.lo:
+                # Only on the ceiling itself, where half a unit down rounds back up: two engines
+                # alike say nothing, and the value would stand there for the rest of the run, as
+                # HistoryLimit did in E179's. The inner side steps a whole unit.
+                (minus if d > 0 else plus)[p.name] -= 1
         openings = []
         for _ in range(self.batch):
             openings.append(self.openings[self.cursor % len(self.openings)])
@@ -337,14 +511,23 @@ class Run:
         # Plus's wins less its losses, as fishtest counts a pair.
         result = sum(2.0 * s - 1.0 for s in scores)
         for p, d in zip(self.params, task.deltas):
-            ak, _ = p.gains(task.k, self.total)
+            ak, ck = p.gains(task.k, self.total)
             # The separation the engines got, not the one asked for: both went through rounding,
             # and near a bound through the clamp, which can halve it or take it away. Dividing by
             # c_k there would understate the gradient exactly where it is already weakest. None
             # at all says nothing about this parameter, whatever it says about the rest.
             eff = (task.plus[p.name] - task.minus[p.name]) / 2.0 * d
-            if eff > 0.0:
-                p.value = p.clamp(p.value + ak * result / eff * d)
+            if eff > 0.0 and ck > 0.0:
+                # A pair's result is as noisy however far apart its engines were, so a separation
+                # the bound has cut to a sliver, divided by, turns one result into a step across
+                # the whole range: HistoryLimit went between its floor and its ceiling thirteen
+                # times in 150 pairs (E209). Rounding never takes a separation under half of what
+                # was asked; below that the step is cut by the square of the shortfall, which is
+                # how the schedule sizes a step for a separation asked for: by its square. So the
+                # step falls with the room that is left, and a value beside a bound leaves it
+                # slowly: a range should not end where a value is expected to live.
+                damp = min(1.0, 2.0 * eff / ck) ** 2
+                p.value = p.clamp(p.value + ak * result / eff * d * damp)
         for i in range(0, len(scores) - 1, 2):
             self.tally.add_pair(scores[i], scores[i + 1])
         for key in endings:
@@ -443,7 +626,9 @@ def play(run: Run, started_at: float) -> str:
     if run.hash_mb:
         options["Hash"] = str(run.hash_mb)
     base, inc = match.parse_tc(run.tc)
-    config = Config(command, options, match.Limits(base, inc, run.nodes, 0, run.soft_nodes),
+    config = Config(command, options,
+                    match.Limits(base * run.clock_scale, inc * run.clock_scale, run.nodes, 0,
+                                 run.soft_nodes),
                     run.size, run.halfkomi)
 
     # A bad path or option must fail here, before a pool of workers each fails on it.
@@ -456,8 +641,15 @@ def play(run: Run, started_at: float) -> str:
     session_start = time.monotonic()
     elapsed_before = run.elapsed
     last_print = 0.0
+    last_farm = time.monotonic()
     pausing = False
     pending: dict[concurrent.futures.Future, Task] = {}
+    here: set[concurrent.futures.Future] = set()
+    try:
+        farm = Farm(run.hosts, config) if run.hosts else None
+    except (OSError, ValueError) as error:
+        print(f"cannot read {run.hosts}: {error}", file=sys.stderr)
+        return "stopped"
     pool = concurrent.futures.ProcessPoolExecutor(run.concurrency, initializer=worker_start,
                                                   initargs=(config,))
     try:
@@ -465,9 +657,15 @@ def play(run: Run, started_at: float) -> str:
             if not pausing and run.pause_path.exists():
                 pausing = True
                 print(f"\npausing once the {len(pending)} pairs being played end", flush=True)
-            while not pausing and len(pending) < run.concurrency and run.issued < run.total:
+            while (not pausing and run.issued < run.total and
+                   len(pending) < run.concurrency + (farm.alive if farm else 0)):
                 task = run.draw()
-                pending[pool.submit(run_task, task)] = task
+                if len(here) < run.concurrency:
+                    future = pool.submit(run_task, task)
+                    here.add(future)
+                else:
+                    future = farm.submit(task)
+                pending[future] = task
             if not pending:
                 break
             # A timeout, so a pause is seen while every worker is mid-game.
@@ -477,6 +675,7 @@ def play(run: Run, started_at: float) -> str:
                 continue
             for future in finished:
                 task = pending.pop(future)
+                here.discard(future)
                 scores, endings = future.result()
                 run.apply(task, scores, endings)
             run.elapsed = elapsed_before + time.monotonic() - session_start
@@ -488,16 +687,24 @@ def play(run: Run, started_at: float) -> str:
                 print(f"{run.done:7}/{run.total} pairs  +{run.tally.wins} -{run.tally.losses} "
                       f"={run.tally.draws}  ~{left / 3600:.1f}h left  {run.moved_text(5)}",
                       flush=True)
+                if farm and time.monotonic() - last_farm >= 600.0:
+                    last_farm = time.monotonic()
+                    print(f"        pairs/slots by machine: {farm.summary()}", flush=True)
     except (KeyboardInterrupt, Exception) as error:
         # A pair in flight is lost, and drawn again on --resume.
         reason = "stopped" if isinstance(error, KeyboardInterrupt) else f"failed: {error!r}"
         print(f"\n{reason}. The state is saved, and --resume carries on from pair {run.done}.",
               flush=True)
         pool.shutdown(wait=False, cancel_futures=True)
+        if farm:
+            farm.close()
         run.save(final=True)
         run.write_status(started_at)
         return "stopped"
     pool.shutdown()
+    if farm:
+        print(f"        pairs/slots by machine: {farm.summary()}", flush=True)
+        farm.close()
     run.save(final=True)
     run.write_status(started_at)
     run.pause_path.unlink(missing_ok=True)
@@ -544,7 +751,21 @@ def main() -> int:
     parser.add_argument("--report", action="store_true", help="where run --name stands, then exit")
     parser.add_argument("--dry-run", action="store_true",
                         help="show the run and its first two engines, then exit")
+    parser.add_argument("--hosts",
+                        help="a file of game slots on other machines, played beside the ones "
+                             "here: a name, games at once, the command that starts a --worker")
+    parser.add_argument("--clock-scale", type=float, default=1.0,
+                        help="this session's clock times this on every slot, for machines "
+                             "slower than the one the rung was set on")
+    parser.add_argument("--worker", action="store_true",
+                        help="be one game slot for a tuner at the other end of the pipe, playing "
+                             "--engine")
     args = parser.parse_args()
+    if args.clock_scale <= 0.0:
+        parser.error("--clock-scale must be positive")
+
+    if args.worker:
+        return serve(str(Path(args.engine).resolve()))
 
     run = Run(args.name)
 
@@ -622,9 +843,13 @@ def main() -> int:
         run.engine = str(own)
         run.pause_path.unlink(missing_ok=True)
 
+    run.hosts, run.clock_scale = args.hosts, args.clock_scale
     run.prepare()
     print(f"SPSA {run.name}: {len(run.params)} parameters, {run.done}/{run.total} pairs at "
           f"{run.condition()} on {run.size}x{run.size}, {run.concurrency} at once, seed {run.seed}")
+    if run.hosts or run.clock_scale != 1.0:
+        print(f"  this session: the clock times {run.clock_scale:g}"
+              + (f", more slots from {run.hosts}" if run.hosts else ""))
     print(f"  {run.engine}")
     print(f"  {', '.join(p.name for p in run.params)}")
 

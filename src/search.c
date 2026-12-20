@@ -638,7 +638,8 @@ static inline int late_move_count(int depth, bool improving) {
 }
 
 /* `cut_node` is a null window expected to fail high: a late move there is very unlikely to be the
- * one that does, so it is worth less depth than at a node where every move must be refuted. */
+ * one that does, so it may be worth less depth than at a node where every move must be refuted:
+ * `LmrCutNode` plies less, which E209's tune took to none. */
 static int search(Worker *w, int alpha, int beta, int depth, int ply, bool cut_node, Move *moves,
                   i32 *scores) {
     Board *b           = &w->board;
@@ -738,9 +739,10 @@ static int search(Worker *w, int alpha, int beta, int depth, int ply, bool cut_n
      * bound a margin above beta, and cut if even that holds: the shallow search of a node foretells
      * the deep one, which is how Othello programs prune. A null move does this job in chess, and
      * little of it here, because a pass costs a flat: its search holds at a tenth of the nodes it
-     * is tried at, nine tenths of which fail high anyway, E75. An even reduction, so both searches
-     * end with the same side to move. This node's list does not exist yet, so the shallow search
-     * can have its space, as the singular one does. */
+     * is tried at, nine tenths of which fail high anyway, E75. The reduction was even, so that
+     * both searches ended with the same side to move, until E209's tune made it 3. This node's
+     * list does not exist yet, so the shallow search can have its space, as the singular one
+     * does. */
     if (!pv_node && !threats && !root && !excluded && depth >= ProbcutDepth && eval >= beta &&
         b->ply >= 4 && abs(beta) < SCORE_WIN_BOUND) {
         const int bound = beta + ProbcutMargin;
@@ -788,11 +790,12 @@ static int search(Worker *w, int alpha, int beta, int depth, int ply, bool cut_n
     if (!root && depth >= SingularDepth && tt_move != MOVE_NONE &&
         entry.depth >= depth - SingularTtDepth && tt_bound(&entry) != BOUND_UPPER &&
         abs(entry.score) < SCORE_WIN_BOUND && ply < 2 * w->root_depth) {
-        const int singular_beta = score_from_tt(entry.score, ply) - SingularMargin * depth / 16;
-        w->excluded[ply]        = tt_move;
-        const int value         = search(w, singular_beta - 1, singular_beta, (depth - 1) / 2, ply,
-                                         cut_node, moves, scores);
-        w->excluded[ply]        = MOVE_NONE;
+        const int singular_beta = score_from_tt(entry.score, ply) -
+                                  (pv_node ? SingularPvMargin : SingularMargin) * depth / 16;
+        w->excluded[ply] = tt_move;
+        const int value  = search(w, singular_beta - 1, singular_beta, (depth - 1) / 2, ply,
+                                  cut_node, moves, scores);
+        w->excluded[ply] = MOVE_NONE;
         if (atomic_load_explicit(&StopFlag, memory_order_relaxed)) {
             return 0;
         }
@@ -991,14 +994,14 @@ static void set_time_budget(Worker *w, const SearchLimits *limits) {
         w->hard_ms = limits->movetime > 10 ? limits->movetime - 5 : limits->movetime;
         w->soft_ms = w->hard_ms;
     } else if (limits->clock) {
-        /* Never staking more than half of what is left lets a low clock settle at the
-         * increment, where spending it all flags on the first slow reply. */
+        /* Never staking more than about half of what is left, `TimeHardCap`, lets a low clock
+         * settle at the increment, where spending it all flags on the first slow reply. */
         const i64 left   = limits->time[board_stm(&w->board)] - MOVE_OVERHEAD_MS;
         const i64 usable = left > 0 ? left : 0;
         const i64 inc    = limits->inc[board_stm(&w->board)];
 
-        /* A game lasts about as long as the shorter reserve, at three moves for every two
-         * stones, so that says how far the clock has to go. */
+        /* A game lasts about as long as the shorter reserve, at about three moves for every two
+         * stones, `TimeMovesPerStone`, so that says how far the clock has to go. */
         const Board *b  = &w->board;
         const int white = b->flats[WHITE] + b->capstones[WHITE];
         const int black = b->flats[BLACK] + b->capstones[BLACK];

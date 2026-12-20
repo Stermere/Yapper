@@ -288,6 +288,24 @@ so it can span days and rebuilds. `--pause`, from another terminal, lets the pai
 finish and exits; Ctrl+C, a closed window or a reboot lose only those pairs. Keep the machine from
 sleeping: a game asleep mid-move loses on time.
 
+A pair takes the same minutes of clock on any machine, so a long run is shortened only by playing
+more pairs at once. `--hosts` names a file of game slots on other machines, one line each: a
+name, the games at once, and the command that starts a `tools/tune.py --worker` there, over ssh
+or any pipe, split at its spaces with no quoting. They play beside the local slots; a slot whose
+pipe breaks is started again and its pair replayed, and a session whose slots elsewhere have all
+failed five times running stops with its state saved. A slot waits on its pipe with no deadline,
+so give ssh a keepalive (`-o ServerAliveInterval=15`). A worker plays the engine that is there:
+build it from the run's source and compare its bench, since nothing checks it. Both engines of a
+pair share a machine, so a slow one shortens the clock for both and favours neither: time the
+engine there under the load it will have, and if it is slower than the machine the rung was set
+on give `--clock-scale`, which stretches the clock of every slot, the local ones too, so a
+session's machines should be alike. Neither option is kept in the run's state. E209 played 30,000
+pairs at LTC in ten and a half hours on eight rented servers.
+
+A step falls with the room a value has to its nearer bound once that is under half the
+separation asked for, so a range should not end where a value is expected to live: one that does
+is held near that end.
+
 SPSA does not measure. It walks wherever its noise leads and reports where it ended, so what it
 prints is a candidate. `--report` gives the two tests that decide it, ready for the queue: the
 tune build against itself with the candidate's values on one side, `[0, 5]` at the rung it tuned
